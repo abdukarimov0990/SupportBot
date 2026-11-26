@@ -1,0 +1,1023 @@
+=====================================================================
+ DARS 2: POSTGRES BAZASINI API QILISH VA SERVERGA JOYLASH
+ (SupportBot loyihasi asosida, 2026-11-26)
+=====================================================================
+
+Bu dars dars.txt ning davomi. U yerda bot arizalarni PostgreSQL
+bazasiga Prisma orqali saqlaydigan qilingan edi. Bu darsda:
+
+  1) bazadagi arizalarni tashqi dasturlar (mobil ilova, boshqa sayt,
+     hokimiyat tizimi) ishlata oladigan REST API qilamiz;
+  2) API'ni API kalit bilan himoyalaymiz;
+  3) bot + API + bazani haqiqiy serverga (VPS) joylaymiz,
+     domen va HTTPS ulaymiz.
+
+ESLATMA: bu qo'llanma. Undagi kod hali loyihaga qo'shilmagan.
+Qadamlarni ketma-ket bajarsangiz loyiha shu holatga keladi.
+
+---------------------------------------------------------------------
+MUNDARIJA
+---------------------------------------------------------------------
+  0.  Hozirgi holat va nimaga erishamiz
+  1.  API nima, REST nima (nazariya)
+  2.  API tuzilishi: qaysi manzillar bo'ladi
+  3.  1-qadam: arizaga "status" maydoni (yangi migration)
+  4.  2-qadam: storage'ga yangi funksiyalar
+  5.  3-qadam: API kalit bilan himoya (auth)
+  6.  4-qadam: API router
+  7.  5-qadam: routerni serverga ulash
+  8.  6-qadam: lokal kompyuterda sinash (curl)
+  9.  SERVER: VPS tanlash va birinchi sozlash
+  10. SERVER: Node.js, PostgreSQL, Nginx o'rnatish
+  11. SERVER: baza va baza foydalanuvchisi yaratish
+  12. SERVER: loyihani serverga ko'chirish
+  13. SERVER: .env fayl
+  14. SERVER: paketlar, migration, ma'lumotlarni ko'chirish
+  15. SERVER: PM2 bilan doimiy ishlatish
+  16. SERVER: Nginx (reverse proxy)
+  17. SERVER: domen va HTTPS (certbot)
+  18. Admin panelni xavfsiz ochish (SSH tunnel)
+  19. Serverdagi API'ni sinash
+  20. Loyihani yangilash (deploy)
+  21. Zaxira nusxa (backup)
+  22. Ko'p uchraydigan xatolar
+  23. Barcha buyruqlar va ularning vazifasi
+  24. Dars yakunidagi savollar
+
+=====================================================================
+0. HOZIRGI HOLAT VA NIMAGA ERISHAMIZ
+=====================================================================
+
+Hozir:
+  - Bot (src/index.js) arizalarni Postgres'ga yozadi.
+  - Shu jarayon ichida admin panel ham ishlaydi (Express, 3000-port).
+  - Admin panelda /api/applications va /api/applications/:type/:id
+    degan ichki API bor. Lekin u faqat panel uchun, faqat o'qiydi,
+    va LOGIN YO'Q. Shuning uchun u faqat 127.0.0.1 da (faqat shu
+    kompyuterdan) ochiladi.
+
+Maqsad:
+  - /api/v1/... degan alohida, versiyali, himoyalangan API.
+  - O'qish, sahifalash, qidirish, ariza statusini o'zgartirish,
+    o'chirish.
+  - Serverda: bot 24/7 ishlaydi, API domen orqali HTTPS bilan
+    ochiladi, admin panel esa internetga ochilmaydi.
+
+Rasm (server ichida):
+
+   Internet
+      |
+      |  https://api.misol.uz/api/v1/...
+      v
+   [ Nginx :443 ]  -- HTTPS, tezlik cheklovi, faqat /api/v1/ ni o'tkazadi
+      |
+      v
+   [ Node.js jarayoni (PM2) ]
+      |-- Telegram bot (Telegraf)  <---->  Telegram serverlari
+      |-- Express :3000 (faqat 127.0.0.1)
+      |      |-- /api/v1/*   (yangi API, API kalit bilan)
+      |      |-- /api/applications, /uploads, panel (faqat ichkaridan)
+      v
+   [ PostgreSQL :5432 ] (faqat localhost)
+   [ data/uploads/ ]    (rasm, pdf, ovoz fayllari)
+
+=====================================================================
+1. API NIMA, REST NIMA
+=====================================================================
+
+API (Application Programming Interface) - bir dastur boshqasi bilan
+gaplashadigan "eshik". Bizda: tashqi dastur HTTP so'rov yuboradi,
+server bazadan ma'lumot olib JSON qaytaradi.
+
+REST - API'ni tartibli qurish qoidalari:
+  - Har bir narsa (resurs) o'z manziliga ega:
+      /api/v1/applications/divorce/5  -> 5-raqamli ajrim arizasi
+  - Amalni HTTP METOD bildiradi:
+      GET     - o'qish (hech narsani o'zgartirmaydi)
+      POST    - yangi yozuv qo'shish
+      PATCH   - mavjud yozuvning bir qismini o'zgartirish
+      PUT     - yozuvni butunlay almashtirish
+      DELETE  - o'chirish
+  - Natijani STATUS KOD bildiradi:
+      200 OK            - hammasi joyida
+      201 Created       - yangi yozuv yaratildi
+      204 No Content    - bajarildi, qaytaradigan narsa yo'q (DELETE)
+      400 Bad Request   - so'rov noto'g'ri (masalan noto'g'ri JSON)
+      401 Unauthorized  - API kalit yo'q yoki noto'g'ri
+      404 Not Found     - bunday yozuv yoki manzil yo'q
+      413 Too Large     - yuborilgan ma'lumot juda katta
+      500 Server Error  - serverda xatolik
+  - Ma'lumot JSON formatida yuradi.
+
+Nega "v1"? Keyinchalik API'ni jiddiy o'zgartirsak /api/v2 ochamiz,
+eski /api/v1 ni ishlatayotgan dasturlar buzilmaydi.
+
+Nega POST yo'q? Arizani faqat bot yaratadi (u fayllarni Telegram'dan
+yuklab oladi). API orqali ariza yaratish kerak bo'lsa, keyin qo'shish
+mumkin, lekin fayl yuklash (multipart) alohida mavzu.
+
+=====================================================================
+2. API TUZILISHI
+=====================================================================
+
+Barcha manzillar /api/v1 bilan boshlanadi.
+:type - divorce | child_benefit | land_tax
+:id   - ariza raqami
+
+  Metod   Manzil                              Kalit  Vazifasi
+  ------  ----------------------------------  -----  ---------------------------
+  GET     /api/v1/health                      yo'q   Server va baza tirikmi
+  GET     /api/v1/stats                       ha     Har bir turdan nechta ariza
+  GET     /api/v1/applications/:type          ha     Ro'yxat (sahifalash, qidiruv)
+  GET     /api/v1/applications/:type/:id      ha     Bitta ariza to'liq
+  PATCH   /api/v1/applications/:type/:id      ha     Ism, status va h.k. o'zgartirish
+  DELETE  /api/v1/applications/:type/:id      ha     Arizani o'chirish
+  GET     /api/v1/uploads/<fayl>              ha     Ariza fayli (rasm/pdf/ovoz)
+
+Ro'yxat uchun query parametrlar:
+  ?page=1      - nechanchi sahifa (1 dan boshlanadi)
+  ?limit=20    - bir sahifada nechta (1..100)
+  ?search=ali  - ism bo'yicha qidirish (katta-kichik harf farqsiz)
+
+Ro'yxat javobi:
+  {
+    "page": 1, "limit": 20, "total": 2, "pages": 1,
+    "items": [ { "id": 1, "fullName": "...", "status": "NEW", ... } ]
+  }
+
+Yangi fayllar:
+  src/api/auth.js     - API kalitni tekshiradi
+  src/api/router.js   - barcha /api/v1 manzillari
+O'zgaradigan fayllar:
+  prisma/schema.prisma          - status maydoni
+  src/storage/applications.js   - listApplications, updateApplication,
+                                  deleteApplication
+  src/admin/server.js           - routerni ulash
+  .env, .env.example            - API_KEY
+
+=====================================================================
+3. 1-QADAM: ARIZAGA "STATUS" MAYDONI
+=====================================================================
+
+API orqali xodim arizani "ko'rib chiqilmoqda", "tasdiqlandi" deb
+belgilashi uchun har bir arizaga status kerak. Bu bazaning
+tuzilishini o'zgartiradi, demak yangi MIGRATION kerak.
+
+prisma/schema.prisma fayliga enum qo'shing (faylning oxiriga):
+
+  enum ApplicationStatus {
+    NEW
+    IN_REVIEW
+    APPROVED
+    REJECTED
+  }
+
+Uchala ariza modeliga (DivorceApplication, ChildBenefitApplication,
+LandTaxApplication) createdAt dan oldin bitta qator qo'shing:
+
+  status    ApplicationStatus @default(NEW)
+
+@default(NEW) muhim: bazada allaqachon bor arizalar avtomatik "NEW"
+bo'ladi, migration xatosiz o'tadi.
+
+Buyruqlar (loyiha papkasida):
+
+  npx prisma migrate dev --name add_status
+    -> schema bilan bazani solishtiradi, prisma/migrations/<sana>_add_status/
+       papkasida migration.sql yaratadi va uni lokal bazaga qo'llaydi.
+
+  npx prisma generate
+    -> Prisma Client'ni qayta yaratadi, endi kodda row.status bor.
+       (Prisma 7 da migrate dev buni o'zi qilmaydi, shuning uchun
+       alohida ishga tushiramiz.)
+
+Yaratilgan migration.sql ichiga qarang - u taxminan shunday:
+  CREATE TYPE "ApplicationStatus" AS ENUM ('NEW','IN_REVIEW','APPROVED','REJECTED');
+  ALTER TABLE "divorce_applications" ADD COLUMN "status" "ApplicationStatus" NOT NULL DEFAULT 'NEW';
+  ... (qolgan ikki jadval uchun ham)
+
+Bu papka serverga ham boradi va u yerda "migrate deploy" uni qo'llaydi.
+
+=====================================================================
+4. 2-QADAM: STORAGE'GA YANGI FUNKSIYALAR
+=====================================================================
+
+src/storage/applications.js ga o'zgartirishlar.
+
+4.1. common() ga status qo'shing (bot va panel ham uni ko'radi):
+
+  const common = (row) => ({
+    id: row.id,
+    userId: row.userId.toString(),
+    username: row.username,
+    status: row.status,
+    createdAt: row.createdAt.toISOString(),
+  });
+
+4.2. Har bir repository'ga qidiruv uchun ism maydoni nomini qo'shing:
+
+  divorce:       nameField: 'fullName',
+  child_benefit: nameField: 'parentFullName',
+  land_tax:      nameField: 'fullName',
+
+4.3. id ni tekshirish uchun yordamchi (getApplication dagi mantiqni
+     ajratib olamiz, Postgres INTEGER chegarasi 2147483647):
+
+  const toId = (id) => {
+    const n = Number(id);
+    return Number.isSafeInteger(n) && n >= 1 && n <= 2147483647 ? n : null;
+  };
+
+  getApplication ichida ham shuni ishlatish mumkin:
+    const numericId = toId(id);
+    if (!repo || !numericId) return null;
+
+4.4. Sahifalab o'qish:
+
+  export const listApplications = async (type, { page = 1, limit = 20, search } = {}) => {
+    const repo = repository(type);
+    const where = search ? { [repo.nameField]: { contains: search, mode: 'insensitive' } } : {};
+    const [total, rows] = await prisma.$transaction([
+      repo.model.count({ where }),
+      repo.model.findMany({
+        where,
+        include: repo.include,
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * limit,
+        take: limit,
+      }),
+    ]);
+    return { total, items: rows.map(repo.fromRow) };
+  };
+
+  Tushuntirish:
+    where     - SQL dagi WHERE. contains + mode:'insensitive' =
+                ILIKE '%ali%' (katta-kichik harf farqsiz qidiruv).
+    skip/take - SQL dagi OFFSET/LIMIT. 3-sahifa, limit 20 bo'lsa:
+                skip 40, take 20.
+    count     - jami nechta yozuv borligi (pages ni hisoblash uchun).
+    $transaction([...]) - ikkala so'rov bitta tranzaksiyada bajariladi,
+                count va ro'yxat bir xil holatdagi bazadan olinadi.
+
+4.5. O'zgartirish va o'chirish:
+
+  export const updateApplication = async (type, id, data) => {
+    const repo = repository(type);
+    const numericId = toId(id);
+    if (!numericId) return null;
+    try {
+      const row = await repo.model.update({ where: { id: numericId }, data, include: repo.include });
+      return repo.fromRow(row);
+    } catch (err) {
+      if (err.code === 'P2025') return null;
+      throw err;
+    }
+  };
+
+  export const deleteApplication = async (type, id) => {
+    const repo = repository(type);
+    const numericId = toId(id);
+    if (!numericId) return false;
+    try {
+      await repo.model.delete({ where: { id: numericId } });
+      return true;
+    } catch (err) {
+      if (err.code === 'P2025') return false;
+      throw err;
+    }
+  };
+
+  P2025 - Prisma xato kodi: "yozuv topilmadi". Biz uni 404 ga
+  aylantiramiz, boshqa xatolar esa 500 bo'ladi.
+
+  Bolalar puli arizasi o'chirilsa, uning bolalari ham o'chadi -
+  schema'dagi onDelete: Cascade shuni qiladi.
+  DIQQAT: data/uploads/ dagi fayllar diskdan o'chmaydi. Kerak bo'lsa
+  o'chirishdan oldin arizani o'qib, fs.unlink bilan fayllarini ham
+  o'chirish mumkin.
+
+=====================================================================
+5. 3-QADAM: API KALIT BILAN HIMOYA
+=====================================================================
+
+API internetga ochiladi, arizalarda esa shaxsiy ma'lumot bor
+(ism, Telegram id, hujjat rasmlari). Shuning uchun har bir so'rov
+maxfiy kalit bilan kelishi shart.
+
+Kalit yaratish (bir marta):
+  openssl rand -hex 32
+    -> 64 belgili tasodifiy kalit chiqaradi. Uni .env ga yozing:
+
+  API_KEY=<chiqqan kalit>
+
+.env.example ga esa faqat nomini qo'shing:
+  API_KEY=
+
+Kalitni hech qachon kodga, gitga, chatga yozmang.
+
+src/api/auth.js:
+
+  import { timingSafeEqual } from 'node:crypto';
+
+  export const requireApiKey = (req, res, next) => {
+    const expected = process.env.API_KEY;
+    if (!expected) return res.status(503).json({ error: 'API_KEY sozlanmagan' });
+
+    const given = Buffer.from(req.get('x-api-key') ?? '');
+    const secret = Buffer.from(expected);
+    if (given.length !== secret.length || !timingSafeEqual(given, secret)) {
+      return res.status(401).json({ error: "API kalit noto'g'ri" });
+    }
+    next();
+  };
+
+  Tushuntirish:
+    - Mijoz kalitni "x-api-key" sarlavhasida (header) yuboradi.
+    - timingSafeEqual - oddiy === emas. === birinchi farq qilgan
+      belgida to'xtaydi, javob vaqtidan kalitni harfma-harf topish
+      mumkin. timingSafeEqual har doim bir xil vaqt sarflaydi.
+    - API_KEY .env da bo'lmasa API umuman ishlamaydi (503) -
+      tasodifan himoyasiz ochilib qolmaydi.
+
+=====================================================================
+6. 4-QADAM: API ROUTER
+=====================================================================
+
+src/api/router.js:
+
+  import express from 'express';
+  import { prisma } from '../db/prisma.js';
+  import {
+    UPLOADS_DIR,
+    deleteApplication,
+    getApplication,
+    listApplications,
+    updateApplication,
+  } from '../storage/applications.js';
+  import { requireApiKey } from './auth.js';
+
+  const TYPES = ['divorce', 'child_benefit', 'land_tax'];
+  const STATUSES = ['NEW', 'IN_REVIEW', 'APPROVED', 'REJECTED'];
+  // API orqali qaysi maydonlarni o'zgartirish mumkin
+  const EDITABLE = {
+    divorce: ['fullName', 'mfy', 'status'],
+    child_benefit: ['parentFullName', 'status'],
+    land_tax: ['fullName', 'hectares', 'status'],
+  };
+
+  const checkType = (req, res, next) =>
+    TYPES.includes(req.params.type) ? next() : res.status(404).json({ error: 'Ariza turi topilmadi' });
+
+  const validatePatch = (type, body) => {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return { error: 'JSON obyekt yuboring' };
+    }
+    const data = {};
+    for (const [key, value] of Object.entries(body)) {
+      if (!EDITABLE[type].includes(key)) return { error: `"${key}" maydonini o'zgartirib bo'lmaydi` };
+      if (key === 'status') {
+        if (!STATUSES.includes(value)) return { error: `status ${STATUSES.join(', ')} dan biri bo'lishi kerak` };
+        data.status = value;
+      } else if (key === 'hectares') {
+        if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value >= 1e8) {
+          return { error: "hectares musbat son bo'lishi kerak" };
+        }
+        data.hectares = value;
+      } else {
+        if (typeof value !== 'string' || !value.trim() || value.length > 200) {
+          return { error: `${key} bo'sh bo'lmagan matn bo'lishi kerak (200 belgigacha)` };
+        }
+        data[key] = value.trim();
+      }
+    }
+    if (Object.keys(data).length === 0) return { error: "O'zgartirish uchun maydon yuborilmadi" };
+    return { data };
+  };
+
+  export const apiRouter = express.Router();
+
+  // Kalitsiz: monitoring (UptimeRobot va h.k.) server tirikligini tekshiradi
+  apiRouter.get('/health', async (req, res) => {
+    await prisma.$queryRaw`SELECT 1`;
+    res.json({ ok: true });
+  });
+
+  apiRouter.use(requireApiKey);
+  apiRouter.use(express.json({ limit: '10kb' }));
+  apiRouter.use('/uploads', express.static(UPLOADS_DIR, { dotfiles: 'deny' }));
+
+  apiRouter.get('/stats', async (req, res) => {
+    const [divorce, child_benefit, land_tax] = await Promise.all([
+      prisma.divorceApplication.count(),
+      prisma.childBenefitApplication.count(),
+      prisma.landTaxApplication.count(),
+    ]);
+    res.json({ total: divorce + child_benefit + land_tax, divorce, child_benefit, land_tax });
+  });
+
+  apiRouter.get('/applications/:type', checkType, async (req, res) => {
+    const page = Math.max(1, Number.parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, Number.parseInt(req.query.limit, 10) || 20));
+    const search = typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 100) : '';
+    const { total, items } = await listApplications(req.params.type, { page, limit, search: search || undefined });
+    res.json({ page, limit, total, pages: Math.ceil(total / limit), items });
+  });
+
+  apiRouter.get('/applications/:type/:id', checkType, async (req, res) => {
+    const item = await getApplication(req.params.type, req.params.id);
+    if (!item) return res.status(404).json({ error: 'Ariza topilmadi' });
+    res.json(item);
+  });
+
+  apiRouter.patch('/applications/:type/:id', checkType, async (req, res) => {
+    const { data, error } = validatePatch(req.params.type, req.body);
+    if (error) return res.status(400).json({ error });
+    const item = await updateApplication(req.params.type, req.params.id, data);
+    if (!item) return res.status(404).json({ error: 'Ariza topilmadi' });
+    res.json(item);
+  });
+
+  apiRouter.delete('/applications/:type/:id', checkType, async (req, res) => {
+    const deleted = await deleteApplication(req.params.type, req.params.id);
+    if (!deleted) return res.status(404).json({ error: 'Ariza topilmadi' });
+    res.status(204).end();
+  });
+
+  apiRouter.use((req, res) => res.status(404).json({ error: 'Bunday manzil yo\'q' }));
+
+  apiRouter.use((err, req, res, _next) => {
+    if (err.type === 'entity.parse.failed') return res.status(400).json({ error: "JSON noto'g'ri" });
+    if (err.type === 'entity.too.large') return res.status(413).json({ error: 'So\'rov juda katta' });
+    console.error('API xatoligi:', err);
+    res.status(500).json({ error: 'Serverda xatolik yuz berdi' });
+  });
+
+Muhim tushunchalar:
+  - express.Router() - kichik "ilova". Uni /api/v1 ga ulaymiz,
+    shuning uchun ichida '/stats' yozilgani aslida /api/v1/stats.
+  - Middleware tartibi muhim: /health requireApiKey dan OLDIN
+    yozilgan, shuning uchun kalitsiz ochiladi. Undan keyingi
+    hamma narsa kalit talab qiladi.
+  - express.json() - so'rov tanasidagi JSON ni req.body ga aylantiradi.
+    limit '10kb' - kimdir 100 MB yuborib serverni qiynay olmaydi.
+  - Express 5 da async funksiyadagi xato avtomatik xato
+    handleriga (oxirgi apiRouter.use) boradi, try/catch shart emas.
+  - VALIDATSIYA: tashqaridan kelgan har qanday ma'lumot ishonchsiz.
+    Faqat ruxsat berilgan maydonlar, to'g'ri turdagi qiymatlar
+    bazaga boradi. userId yoki fayl yo'llarini API orqali
+    o'zgartirib bo'lmaydi.
+  - Xato javobida ichki tafsilot (stack, SQL) qaytarilmaydi - u faqat
+    server logiga yoziladi.
+
+=====================================================================
+7. 5-QADAM: ROUTERNI SERVERGA ULASH
+=====================================================================
+
+src/admin/server.js da:
+
+  import { apiRouter } from '../api/router.js';
+
+createAdminApp() ichida, app yaratilgandan keyin:
+
+  const app = express();
+  app.set('trust proxy', 'loopback');
+  app.use('/api/v1', apiRouter);
+  ... (qolgan eski kod o'zgarmaydi)
+
+  trust proxy - serverda so'rov Nginx orqali keladi. Shu sozlama
+  bilan Express haqiqiy mijoz IP sini X-Forwarded-For dan oladi
+  (faqat 127.0.0.1 dagi proxy'ga ishonadi).
+
+Eski /api/applications (panel uchun) joyida qoladi - panel undan
+foydalanadi va u internetga chiqarilmaydi (16-qismga qarang).
+
+=====================================================================
+8. 6-QADAM: LOKAL KOMPYUTERDA SINASH
+=====================================================================
+
+  npm start
+    -> bot + panel + API ishga tushadi.
+
+Boshqa terminalda (KALIT o'rniga .env dagi API_KEY):
+
+  curl http://127.0.0.1:3000/api/v1/health
+    -> {"ok":true}
+
+  curl -i http://127.0.0.1:3000/api/v1/stats
+    -> 401 (kalitsiz). -i javob sarlavhalarini ham ko'rsatadi.
+
+  curl -H "x-api-key: KALIT" http://127.0.0.1:3000/api/v1/stats
+    -> {"total":4,"divorce":2,"child_benefit":1,"land_tax":1}
+
+  curl -H "x-api-key: KALIT" "http://127.0.0.1:3000/api/v1/applications/divorce?page=1&limit=10"
+
+  curl -H "x-api-key: KALIT" "http://127.0.0.1:3000/api/v1/applications/divorce?search=ajrim"
+
+  curl -H "x-api-key: KALIT" http://127.0.0.1:3000/api/v1/applications/child_benefit/1
+
+Eski xato yozuvni (2-ajrim, ismi "📝 Ajrim arizasi") API orqali
+to'g'rilash:
+
+  curl -X PATCH \
+    -H "x-api-key: KALIT" -H "Content-Type: application/json" \
+    -d '{"fullName":"Haqiqiy Ism Familiya"}' \
+    http://127.0.0.1:3000/api/v1/applications/divorce/2
+
+Statusni o'zgartirish:
+
+  curl -X PATCH -H "x-api-key: KALIT" -H "Content-Type: application/json" \
+    -d '{"status":"APPROVED"}' \
+    http://127.0.0.1:3000/api/v1/applications/land_tax/1
+
+Xato holatlarni ham tekshiring:
+  - {"status":"OK"}           -> 400
+  - {"userId":"1"}            -> 400 (o'zgartirib bo'lmaydi)
+  - /applications/abc/1       -> 404
+  - /applications/divorce/999 -> 404
+  - -d 'buzuq json'           -> 400
+
+  curl -X DELETE -H "x-api-key: KALIT" -i http://127.0.0.1:3000/api/v1/applications/divorce/2
+    -> 204 (DIQQAT: haqiqatan o'chiradi!)
+
+Postman yoki Insomnia dasturida ham xuddi shunday: Headers ga
+x-api-key qo'shiladi.
+
+Hammasi lokal ishlasa - serverga o'tamiz.
+
+=====================================================================
+9. SERVER: VPS TANLASH VA BIRINCHI SOZLASH
+=====================================================================
+
+Bizga kerak: Ubuntu 24.04 LTS, 1 vCPU, 1-2 GB RAM, 20+ GB disk.
+Har qanday VPS provayder (Hetzner, DigitalOcean, mahalliy UZ
+hostinglar) bo'ladi. Provayder sizga IP manzil va root paroli /
+SSH kalit beradi.
+
+Lokal kompyuterda SSH kalit (agar yo'q bo'lsa):
+  ssh-keygen -t ed25519
+    -> ~/.ssh/id_ed25519 (maxfiy) va id_ed25519.pub (ochiq) yaratadi.
+       .pub ni provayder paneliga qo'shing.
+
+Serverga kirish:
+  ssh root@SERVER_IP
+
+Alohida foydalanuvchi (root bilan ishlash xavfli):
+  adduser deploy
+    -> "deploy" foydalanuvchisini yaratadi (parol so'raydi).
+  usermod -aG sudo deploy
+    -> unga sudo (admin) huquqi beradi.
+  rsync --archive --chown=deploy:deploy ~/.ssh /home/deploy
+    -> root'ning SSH kalitini deploy ga ham ko'chiradi.
+
+Endi chiqib, deploy bilan kiring:
+  ssh deploy@SERVER_IP
+
+Firewall:
+  sudo ufw allow OpenSSH
+  sudo ufw allow 'Nginx Full'      (Nginx o'rnatilgandan keyin)
+  sudo ufw enable
+  sudo ufw status
+    -> faqat 22 (SSH), 80 (HTTP), 443 (HTTPS) ochiq.
+       3000 (Express) va 5432 (Postgres) tashqaridan YOPIQ.
+
+Tizimni yangilash:
+  sudo apt update && sudo apt upgrade -y
+
+=====================================================================
+10. SERVER: NODE.JS, POSTGRESQL, NGINX O'RNATISH
+=====================================================================
+
+Node.js 24 (lokal bilan bir xil versiya):
+  curl -fsSL https://deb.nodesource.com/setup_24.x | sudo -E bash -
+  sudo apt install -y nodejs
+  node -v && npm -v
+
+PostgreSQL (Ubuntu 24.04 da 16-versiya, lokal bilan bir xil):
+  sudo apt install -y postgresql
+  sudo systemctl status postgresql
+    -> "active (running)" bo'lishi kerak. Standart holatda u faqat
+       localhost'ni tinglaydi - shunday qolsin.
+
+Nginx:
+  sudo apt install -y nginx
+  sudo ufw allow 'Nginx Full'
+
+PM2 (Node jarayonini doimiy ushlab turuvchi):
+  sudo npm install -g pm2
+
+=====================================================================
+11. SERVER: BAZA VA BAZA FOYDALANUVCHISI
+=====================================================================
+
+Lokalda parolsiz foydalanuvchi ishlatgan edik. Serverda alohida,
+parolli, faqat o'z bazasiga huquqli foydalanuvchi yaratamiz.
+
+Parol yaratish:
+  openssl rand -hex 24
+    -> faqat harf va raqam, URL ichida muammo bermaydi
+       (@ : / # kabi belgilar DATABASE_URL ni buzadi).
+
+  sudo -u postgres psql
+    -> postgres administratori sifatida psql konsoliga kiradi.
+
+  CREATE USER supportbot WITH PASSWORD 'PAROL';
+  CREATE DATABASE supportbot OWNER supportbot;
+  \q
+
+  OWNER supportbot - baza shu foydalanuvchiga tegishli, u jadval
+  yarata oladi (migration uchun kerak), boshqa bazalarga esa tegolmaydi.
+
+Tekshirish:
+  psql "postgresql://supportbot:PAROL@localhost:5432/supportbot" -c "SELECT 1"
+
+=====================================================================
+12. SERVER: LOYIHANI SERVERGA KO'CHIRISH
+=====================================================================
+
+1-usul: rsync (eng oddiy). LOKAL kompyuterda, loyiha papkasida:
+
+  rsync -av --exclude node_modules --exclude .env --exclude data \
+    ./ deploy@SERVER_IP:~/SupportBot/
+    -> kodni ko'chiradi. node_modules serverda qayta o'rnatiladi,
+       .env serverda alohida yoziladi (maxfiy), data alohida.
+
+  rsync -av data/uploads/ deploy@SERVER_IP:~/SupportBot/data/uploads/
+    -> arizalarning fayllari (rasm, pdf, ovoz). Bazada faqat ularning
+       yo'li saqlanadi, fayllarning o'zi shu yerda!
+
+2-usul: Git (GitHub/GitLab private repo). Loyiha hozir git emas.
+  Kerak bo'lsa: git init, .gitignore ga node_modules/, .env, data/
+  yozing, private repoga push qiling, serverda git clone qiling.
+  Afzalligi: yangilash = git pull. Lekin data/uploads baribir
+  rsync bilan ko'chiriladi.
+
+=====================================================================
+13. SERVER: .ENV FAYL
+=====================================================================
+
+  cd ~/SupportBot
+  nano .env
+
+  BOT_TOKEN=<BotFather bergan token>
+  DATABASE_URL="postgresql://supportbot:PAROL@localhost:5432/supportbot?schema=public"
+  API_KEY=<openssl rand -hex 32>
+  ADMIN_PORT=3000
+  ADMIN_HOST=127.0.0.1
+
+  chmod 600 .env
+    -> faylni faqat egasi (deploy) o'qiy oladi.
+
+Serverdagi API_KEY ni lokaldagidan boshqa qilish yaxshi amaliyot.
+
+=====================================================================
+14. SERVER: PAKETLAR, MIGRATION, MA'LUMOTLAR
+=====================================================================
+
+  npm ci
+    -> package-lock.json bo'yicha AYNAN o'sha versiyalarni o'rnatadi
+       (npm install dan farqi - lock faylni o'zgartirmaydi).
+       postinstall avtomatik "prisma generate" ni ishga tushiradi.
+    DIQQAT: "npm ci --omit=dev" qilmang - prisma CLI devDependency,
+    usiz generate va migrate ishlamaydi.
+
+Endi bazani to'ldirish. Ikki yo'l bor, BITTASINI tanlang.
+
+A) Lokal bazadagi arizalarni ko'chirish (tavsiya etiladi):
+
+  LOKALda:
+    pg_dump -Fc --no-owner supportbot -f supportbot.dump
+      -> butun bazani (jadvallar, ma'lumotlar, _prisma_migrations,
+         id sanagichlari) bitta faylga yozadi. -Fc - siqilgan format.
+    scp supportbot.dump deploy@SERVER_IP:~/
+
+  SERVERda (baza hali BO'SH bo'lishi kerak):
+    pg_restore --no-owner -h localhost -U supportbot -d supportbot ~/supportbot.dump
+      -> parol so'raydi, hammasini tiklaydi. --no-owner - jadvallar
+         lokaldagi "abdukarimov" emas, supportbot nomiga yoziladi.
+    npx prisma migrate status
+      -> "Database schema is up to date!" chiqishi kerak.
+    rm ~/supportbot.dump
+
+B) Toza bazadan boshlash:
+    npm run db:migrate
+      -> prisma migrate deploy: barcha migration'larni (init,
+         add_status) ketma-ket qo'llaydi. migrate DEV dan farqi:
+         yangi migration yaratmaydi, hech narsani so'ramaydi,
+         bazani hech qachon tozalab yubormaydi - server uchun shu.
+    Kerak bo'lsa eski JSON fayllarni data/ ga ko'chirib:
+    npm run db:import
+
+ESLATMA: serverda hech qachon "prisma migrate dev" yoki
+"prisma migrate reset" ishlatmang - ular bazani o'chirib yuborishi
+mumkin.
+
+Qo'lda sinov:
+  node src/index.js
+    -> "Admin panel: http://127.0.0.1:3000" va bot ishga tushdi
+       degan yozuvlar chiqsa - Ctrl+C bilan to'xtating.
+
+=====================================================================
+15. SERVER: PM2 BILAN DOIMIY ISHLATISH
+=====================================================================
+
+"node src/index.js" SSH yopilsa to'xtaydi. PM2 uni fonda ishlatadi,
+qulasa qayta ishga tushiradi, server qayta yoqilsa ham ishga tushiradi.
+
+Loyiha papkasida ecosystem.config.cjs (.cjs - chunki loyiha
+"type": "module", PM2 konfiguratsiyasi esa CommonJS):
+
+  module.exports = {
+    apps: [
+      {
+        name: 'supportbot',
+        script: 'src/index.js',
+        cwd: '/home/deploy/SupportBot',
+        env: { NODE_ENV: 'production' },
+        max_memory_restart: '300M',
+      },
+    ],
+  };
+
+  cwd MUHIM: kod data/ papkasini path.resolve('data') bilan topadi,
+  ya'ni joriy papkaga nisbatan. cwd noto'g'ri bo'lsa fayllar boshqa
+  joyga yoziladi.
+
+Buyruqlar:
+  pm2 start ecosystem.config.cjs   -> ishga tushiradi
+  pm2 status                       -> holat (online/errored)
+  pm2 logs supportbot              -> loglarni jonli ko'rish
+  pm2 restart supportbot           -> qayta ishga tushirish
+  pm2 stop supportbot              -> to'xtatish
+  pm2 save                         -> hozirgi ro'yxatni eslab qoladi
+  pm2 startup                      -> server yoqilganda PM2 ni avtomatik
+                                      ishga tushirish uchun buyruq
+                                      chiqaradi - o'sha buyruqni nusxalab
+                                      bajaring.
+
+MUHIM: bitta bot tokeni bilan faqat BITTA joyda bot ishlashi mumkin.
+Serverda ishga tushirgach lokal kompyuterdagi botni to'xtating, aks
+holda "409: Conflict: terminated by other getUpdates request" xatosi
+chiqadi.
+
+=====================================================================
+16. SERVER: NGINX (REVERSE PROXY)
+=====================================================================
+
+Nega Nginx? Express 127.0.0.1:3000 da, tashqaridan ko'rinmaydi.
+Nginx 80/443 portda turadi, HTTPS ni boshqaradi, tezlikni cheklaydi
+va faqat ruxsat berilgan yo'llarni (/api/v1/) ichkariga o'tkazadi.
+Admin panel va /uploads internetga CHIQMAYDI (ularda login yo'q).
+
+Tezlik cheklovi (http darajasida bo'lishi kerak):
+  sudo nano /etc/nginx/conf.d/ratelimit.conf
+
+  limit_req_zone $binary_remote_addr zone=api:10m rate=10r/s;
+    -> bitta IP sekundiga 10 tadan ortiq so'rov yubora olmaydi.
+
+Sayt konfiguratsiyasi:
+  sudo nano /etc/nginx/sites-available/supportbot
+
+  server {
+      listen 80;
+      server_name api.misol.uz;
+
+      client_max_body_size 1m;
+
+      location /api/v1/ {
+          limit_req zone=api burst=20 nodelay;
+          proxy_pass http://127.0.0.1:3000;
+          proxy_set_header Host $host;
+          proxy_set_header X-Real-IP $remote_addr;
+          proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+          proxy_set_header X-Forwarded-Proto $scheme;
+      }
+
+      location / {
+          return 404;
+      }
+  }
+
+  sudo ln -s /etc/nginx/sites-available/supportbot /etc/nginx/sites-enabled/
+    -> saytni yoqadi.
+  sudo rm /etc/nginx/sites-enabled/default
+    -> Nginx'ning standart "Welcome" sahifasini o'chiradi.
+  sudo nginx -t
+    -> konfiguratsiyada xato bormi tekshiradi. "test is successful"
+       chiqmasa reload qilmang.
+  sudo systemctl reload nginx
+    -> yangi sozlamani to'xtatmasdan qo'llaydi.
+
+=====================================================================
+17. SERVER: DOMEN VA HTTPS
+=====================================================================
+
+API kaliti har so'rovda yuboriladi. HTTP da u ochiq matn bo'lib
+yo'lda o'g'irlanishi mumkin. Shuning uchun HTTPS MAJBURIY.
+
+1) Domen sotib oling yoki mavjud domenga subdomen qo'shing.
+   DNS panelida A yozuv:  api.misol.uz  ->  SERVER_IP
+   Tekshirish (bir necha daqiqadan keyin):
+     dig +short api.misol.uz      -> SERVER_IP chiqishi kerak
+
+2) Let's Encrypt bepul sertifikat:
+     sudo apt install -y certbot python3-certbot-nginx
+     sudo certbot --nginx -d api.misol.uz
+       -> sertifikat oladi, Nginx konfiguratsiyasiga 443 va
+          HTTP->HTTPS yo'naltirishni o'zi qo'shadi.
+     sudo certbot renew --dry-run
+       -> 90 kunlik sertifikatni avtomatik yangilash ishlashini
+          tekshiradi.
+
+Domen yo'q bo'lsa API http://SERVER_IP/api/v1/ da ishlaydi, lekin
+bu faqat sinov uchun - kalitni HTTP orqali yubormang.
+
+=====================================================================
+18. ADMIN PANELNI XAVFSIZ OCHISH (SSH TUNNEL)
+=====================================================================
+
+Panel serverda 127.0.0.1:3000 da ishlaydi va Nginx uni chiqarmaydi.
+Uni ko'rish uchun LOKAL kompyuterda:
+
+  ssh -N -L 3001:127.0.0.1:3000 deploy@SERVER_IP
+    -> kompyuteringizdagi 3001-portni serverning ichki 3000-portiga
+       shifrlangan tunnel orqali ulaydi. -N - buyruq bajarmaydi,
+       faqat tunnel. Terminal ochiq turgan paytda ishlaydi.
+
+Brauzerda: http://localhost:3001
+(3001 - chunki lokal bot ham 3000 ni band qilgan bo'lishi mumkin.)
+
+Panelni internetga chiqarish kerak bo'lsa, avval unga login
+qo'shish (yoki Nginx'da auth_basic) shart.
+
+=====================================================================
+19. SERVERDAGI API'NI SINASH
+=====================================================================
+
+  curl https://api.misol.uz/api/v1/health
+    -> {"ok":true}
+  curl -i https://api.misol.uz/api/v1/stats
+    -> 401
+  curl -H "x-api-key: KALIT" https://api.misol.uz/api/v1/stats
+    -> statistika
+  curl -i https://api.misol.uz/
+    -> 404 (panel tashqaridan ochilmaydi - to'g'ri)
+  curl -i https://api.misol.uz/api/applications
+    -> 404 (eski ichki API ham yopiq - to'g'ri)
+  curl -i http://api.misol.uz/api/v1/health
+    -> 301 (HTTPS ga yo'naltiradi)
+
+Telegram'da botga /start yozib, bitta ariza to'ldiring va uni
+/api/v1/applications/<tur> da ko'ring.
+
+=====================================================================
+20. LOYIHANI YANGILASH (DEPLOY)
+=====================================================================
+
+Kodni o'zgartirdingiz - serverga chiqarish tartibi:
+
+  LOKALda: o'zgarishni sinang. Schema o'zgargan bo'lsa:
+    npx prisma migrate dev --name <nom> && npx prisma generate
+
+  LOKALda: kodni yuborish
+    rsync -av --exclude node_modules --exclude .env --exclude data \
+      ./ deploy@SERVER_IP:~/SupportBot/
+    (yoki git push, serverda git pull)
+
+  SERVERda:
+    cd ~/SupportBot
+    npm ci                    -> paketlar (+ prisma generate)
+    npm run db:migrate        -> yangi migration'lar (bo'lmasa hech narsa qilmaydi)
+    pm2 restart supportbot
+    pm2 logs supportbot --lines 50   -> xato yo'qligini tekshirish
+
+=====================================================================
+21. ZAXIRA NUSXA (BACKUP)
+=====================================================================
+
+Baza va data/uploads - ikkalasi ham kerak. Biri bo'lmasa ikkinchisi
+yarim foydasiz.
+
+Parolni har safar so'ramasligi uchun:
+  nano ~/.pgpass
+    localhost:5432:supportbot:supportbot:PAROL
+  chmod 600 ~/.pgpass
+
+  mkdir -p ~/backups
+
+  crontab -e
+    -> har kuni avtomatik bajariladigan vazifalar ro'yxati. Qo'shing:
+
+  0 3 * * * pg_dump -h localhost -U supportbot -Fc supportbot -f ~/backups/db-$(date +\%F).dump
+  10 3 * * * tar -czf ~/backups/uploads-$(date +\%F).tar.gz -C ~/SupportBot/data uploads
+  30 3 * * * find ~/backups -type f -mtime +14 -delete
+
+  Tushuntirish: 03:00 da baza, 03:10 da fayllar arxivlanadi, 14 kundan
+  eski nusxalar o'chiriladi. cron ichida % maxsus belgi, shuning
+  uchun \% yoziladi.
+
+Zaxirani vaqti-vaqti bilan serverdan TASHQARIGA (o'z kompyuteringizga)
+ham ko'chiring:
+  rsync -av deploy@SERVER_IP:~/backups/ ~/supportbot-backups/
+
+Tiklash:
+  pg_restore --clean --no-owner -h localhost -U supportbot -d supportbot ~/backups/db-SANA.dump
+  tar -xzf ~/backups/uploads-SANA.tar.gz -C ~/SupportBot/data
+
+=====================================================================
+22. KO'P UCHRAYDIGAN XATOLAR
+=====================================================================
+
+  Xato                                    Sababi va yechimi
+  --------------------------------------  ----------------------------------------
+  409 Conflict: terminated by other       Bot ikki joyda ishlayapti. Lokal botni
+  getUpdates request                      to'xtating.
+
+  P1001 Can't reach database server       Postgres ishlamayapti yoki DATABASE_URL
+                                          noto'g'ri. systemctl status postgresql.
+
+  P1000 Authentication failed             DATABASE_URL dagi parol noto'g'ri yoki
+                                          parolda maxsus belgi bor.
+
+  P3009 / P3018 migration xatosi          Migration yarim qolgan. npx prisma
+                                          migrate status bilan qarang, sababini
+                                          tuzatib, kerak bo'lsa
+                                          prisma migrate resolve.
+
+  @prisma/client did not initialize       prisma generate bajarilmagan:
+                                          npx prisma generate.
+
+  401 har doim                            Header nomi x-api-key emas, yoki serverdagi
+                                          .env dagi API_KEY boshqa, yoki .env
+                                          o'zgargandan keyin pm2 restart qilinmagan.
+
+  503 API_KEY sozlanmagan                 Serverdagi .env da API_KEY yo'q.
+
+  502 Bad Gateway (Nginx)                 Node jarayoni ishlamayapti: pm2 status,
+                                          pm2 logs.
+
+  Rasm/PDF ochilmaydi                     data/uploads serverga ko'chirilmagan yoki
+                                          PM2 cwd noto'g'ri.
+
+  Do not know how to serialize a BigInt   Prisma qatorini to'g'ridan-to'g'ri
+                                          res.json() qilgansiz. Har doim
+                                          fromRow() orqali o'tkazing (u BigInt ni
+                                          string, Decimal ni number qiladi).
+
+=====================================================================
+23. BARCHA BUYRUQLAR VA ULARNING VAZIFASI
+=====================================================================
+
+Lokal (ishlab chiqish):
+  npx prisma migrate dev --name X   schema o'zgarishidan yangi migration
+                                    yaratadi va lokal bazaga qo'llaydi
+  npx prisma generate               Prisma Client'ni qayta yaratadi
+  npx prisma migrate status         qaysi migration'lar qo'llangan
+  npm start                         bot + panel + API
+  npm run db:studio                 bazani brauzerda ko'rish/tahrirlash
+  openssl rand -hex 32              tasodifiy maxfiy kalit
+  curl -H "x-api-key: K" URL        API'ga so'rov
+  curl -X PATCH -d '...' URL        o'zgartirish so'rovi
+  pg_dump -Fc DB -f fayl            bazani faylga saqlash
+  rsync -av A/ user@ip:B/           fayllarni serverga ko'chirish
+  scp fayl user@ip:~/               bitta faylni ko'chirish
+  ssh user@ip                       serverga kirish
+  ssh -N -L 3001:127.0.0.1:3000 ..  admin panelga tunnel
+
+Server:
+  adduser / usermod -aG sudo        foydalanuvchi va sudo huquqi
+  ufw allow / ufw enable            firewall
+  apt install                       dastur o'rnatish
+  sudo -u postgres psql             Postgres konsoli (admin)
+  npm ci                            aniq versiyalar bilan o'rnatish
+  npm run db:migrate                migrate deploy - migration'larni qo'llash
+  pg_restore                        dump fayldan tiklash
+  pm2 start/status/logs/restart     jarayonni boshqarish
+  pm2 save / pm2 startup            server qayta yoqilganda avtomatik start
+  nginx -t / systemctl reload nginx konfiguratsiyani tekshirish/qo'llash
+  certbot --nginx -d DOMEN          HTTPS sertifikat
+  crontab -e                        avtomatik vazifalar (backup)
+  chmod 600 fayl                    faylni faqat egasiga ochiq qilish
+
+=====================================================================
+24. DARS YAKUNIDAGI SAVOLLAR
+=====================================================================
+
+  1. GET va PATCH ning farqi nima? DELETE qanday status qaytaradi?
+  2. Nega /health kalitsiz, qolganlari kalitli?
+  3. Nega API kalitni === bilan emas, timingSafeEqual bilan
+     solishtiramiz?
+  4. skip va take nima? 5-sahifa, limit 10 bo'lsa skip nechchi?
+  5. migrate dev va migrate deploy farqi nima? Serverda qaysi biri?
+  6. Nega status maydoniga @default(NEW) qo'ydik?
+  7. Nega Express 127.0.0.1 da, tashqariga Nginx chiqadi?
+  8. Nega admin panel internetga chiqarilmadi? Uni qanday ko'ramiz?
+  9. pg_dump zaxirasi bo'lsa-yu, data/uploads zaxirasi bo'lmasa nima
+     yo'qoladi?
+ 10. Bot serverda va lokalda bir vaqtda ishlasa nima bo'ladi?
+ 11. API orqali userId ni o'zgartirmoqchi bo'lsa nima javob oladi va
+     nega?
+
+Uyga vazifa:
+  - Ro'yxatga ?status=NEW filtri qo'shing (where ga status).
+  - DELETE da arizaning fayllarini ham diskdan o'chiring.
+  - Panel ham status ko'rsatsin va uni o'zgartira olsin.

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="uz">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Arizalar — Admin panel</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="/">📋 Arizalar admin paneli</a>
+      <span class="muted" id="updated"></span>
+    </div>
+  </header>
+
+  <main>
+    <section class="stats">
+      <div class="stat">
+        <div class="stat-label">Jami arizalar</div>
+        <div class="stat-value" id="stat-total">—</div>
+      </div>
+      <div class="stat" data-type="divorce">
+        <div class="stat-label">Ajrim arizalari</div>
+        <div class="stat-value" id="stat-divorce">—</div>
+      </div>
+      <div class="stat" data-type="land_tax">
+        <div class="stat-label">Yer solig'i arizalari</div>
+        <div class="stat-value" id="stat-land_tax">—</div>
+      </div>
+      <div class="stat" data-type="child_benefit">
+        <div class="stat-label">Bolalar puli arizalari</div>
+        <div class="stat-value" id="stat-child_benefit">—</div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="toolbar">
+        <h2>Barcha arizalar</h2>
+        <div class="filters" id="filters"></div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Turi</th>
+              <th>№</th>
+              <th>Ariza beruvchi</th>
+              <th>Ma'lumot</th>
+              <th>Telegram</th>
+              <th>Sana</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="rows">
+            <tr><td colspan="7" class="empty">Yuklanmoqda...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

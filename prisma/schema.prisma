@@ -1,0 +1,65 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+/// Ajrim arizasi
+model DivorceApplication {
+  id              Int      @id @default(autoincrement())
+  userId          BigInt   @map("user_id")
+  username        String?
+  fullName        String   @map("full_name")
+  mfy             String 
+  consentFileId   String   @map("consent_file_id")
+  consentFilePath String   @map("consent_file_path")
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@map("divorce_applications")
+}
+
+/// Bolalar puli olish uchun ariza
+model ChildBenefitApplication {
+  id             Int      @id @default(autoincrement())
+  userId         BigInt   @map("user_id")
+  username       String?
+  parentFullName String   @map("parent_full_name")
+  createdAt      DateTime @default(now()) @map("created_at")
+  children       Child[]
+
+  @@index([createdAt])
+  @@map("child_benefit_applications")
+}
+
+/// Bolalar puli arizasidagi har bir bola
+model Child {
+  id                     Int                     @id @default(autoincrement())
+  applicationId          Int                     @map("application_id")
+  application            ChildBenefitApplication @relation(fields: [applicationId], references: [id], onDelete: Cascade)
+  position               Int
+  fullName               String                  @map("full_name")
+  birthCertificateFileId String                  @map("birth_certificate_file_id")
+  birthCertificatePath   String                  @map("birth_certificate_path")
+
+  @@unique([applicationId, position])
+  @@map("children")
+}
+
+/// Yer solig'i bo'yicha ariza
+model LandTaxApplication {
+  id            Int      @id @default(autoincrement())
+  userId        BigInt   @map("user_id")
+  username      String?
+  fullName      String   @map("full_name")
+  hectares      Decimal  @db.Decimal(12, 4)
+  voiceFileId   String   @map("voice_file_id")
+  voiceFilePath String   @map("voice_file_path")
+  voiceDuration Int?     @map("voice_duration")
+  createdAt     DateTime @default(now()) @map("created_at")
+
+  @@index([createdAt])
+  @@map("land_tax_applications")
+}

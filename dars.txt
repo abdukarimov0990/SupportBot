@@ -1,0 +1,947 @@
+================================================================================
+        DARS: TELEGRAM BOTGA POSTGRESQL VA PRISMA ORQALI MA'LUMOTLAR BAZASINI ULASH
+                     ("SupportBot" loyihasi misolida, to'liq dars ssenariysi)
+================================================================================
+
+ESLATMA (2026-11-25):
+  Loyiha hozir PostgreSQL + Prisma bilan ishlaydi — dars aynan shu holatni
+  tushuntiradi. Oraliqda loyiha bir marta JSON holatiga qaytarilib, so'ng
+  yana bazaga ko'chirilgan. Avvalgi JSON versiyasining API'si qanday ishlagani
+  17-qismda yozilgan (taqqoslash uchun foydali).
+
+Dars kimlar uchun : JavaScript va Node.js asoslarini biladigan o'quvchilar
+Davomiyligi       : taxminan 2 soat (1-qism 60 daqiqa, tanaffus, 2-qism 60 daqiqa)
+Kerakli narsalar  : kompyuter, Node.js 20+ (loyihada 24 ishlatilgan), internet,
+                    VS Code, terminal, Telegram
+
+Dars oxirida o'quvchi quyidagilarni bilishi kerak:
+  1. Ma'lumotlar bazasi nima va nega JSON fayl yetarli emas.
+  2. PostgreSQL nima, uni qanday o'rnatish va ishga tushirish kerak.
+  3. Prisma nima va u nima uchun kerak.
+  4. Loyihamizda qaysi fayllar qo'shildi va har biri nima qiladi.
+  5. Ariza bazaga qanday yo'l bilan borib saqlanadi.
+  6. Har bir buyruqning (npm, npx prisma, psql, brew) vazifasi.
+  7. Sun'iy intellekt (AI) loyihaga qo'shgan barcha imkoniyatlar ro'yxati.
+
+Eslatma: bu darsda funksiyalarning ichki kodini qatorma-qator tushuntirish
+SHART EMAS. Asosiy e'tibor — tushunchalar, fayllar vazifasi va buyruqlarga.
+
+
+################################################################################
+  0-QISM. O'QITUVCHI UCHUN DARS REJASI (VAQT BO'YICHA)
+################################################################################
+
+  Vaqt        | Mavzu                                         | Nima ko'rsatiladi
+  ------------+-----------------------------------------------+---------------------------
+  00:00-00:10 | Kirish: loyiha va muammo                      | Botni ishga tushirish, JSON fayl
+  00:10-00:25 | Ma'lumotlar bazasi tushunchasi                | Excel bilan solishtirish
+  00:25-00:45 | PostgreSQL: o'rnatish va psql                 | brew, createdb, psql, \dt
+  00:45-01:00 | Prisma: schema, migrate, client               | schema.prisma faylini ochish
+  01:00-01:10 | TANAFFUS                                      |
+  01:10-01:25 | Loyihadagi yangi fayllar xaritasi             | VS Code'da papkalar
+  01:25-01:40 | Ariza bazaga qanday boradi (jonli namoyish)   | Botda ariza → psql'da SELECT
+  01:40-01:50 | Buyruqlar ma'lumotnomasi                      | Har bir npm/prisma buyrug'i
+  01:50-02:00 | Amaliy mashq va savol-javob                   | Yangi maydon qo'shish
+
+Darsdan oldin tayyorlab qo'ying:
+  - PostgreSQL o'rnatilgan va ishlab turgan bo'lsin (pg_isready buyrug'i bilan tekshiring).
+  - Loyihada `npm install` bajarilgan bo'lsin.
+  - .env faylida BOT_TOKEN va DATABASE_URL to'ldirilgan bo'lsin.
+  - Ikkita terminal oynasi oching: birida bot, ikkinchisida psql.
+
+
+################################################################################
+  1-QISM. KIRISH: NEGA JSON FAYL YETARLI EMAS? (10 daqiqa)
+################################################################################
+
+O'qituvchi aytadi:
+  "Botimiz avval arizalarni data/divorce.json, data/child_benefit.json,
+  data/land_tax.json fayllariga yozardi. Kichik loyiha uchun bu ishlaydi.
+  Lekin haqiqiy hokimiyat botida minglab arizalar bo'ladi. Shunda JSON
+  quyidagi muammolarni keltirib chiqaradi:"
+
+  Muammo                         | JSON faylda                      | Ma'lumotlar bazasida
+  -------------------------------+----------------------------------+-----------------------------
+  Bir vaqtda 2 kishi yozsa       | Biri ikkinchisini o'chirib       | Baza o'zi navbatga qo'yadi,
+                                 | yuborishi mumkin                 | hech narsa yo'qolmaydi
+  10 000 ta ariza                | Har safar butun fayl o'qiladi    | Faqat kerakli qatorlar
+                                 | (sekin)                          | o'qiladi (index orqali)
+  Qidirish ("MFY = Oqtepa")      | Hammasini JS'da aylanib chiqish  | Bitta SQL so'rov
+  Bog'lanishlar (ariza → bolalar)| Ichma-ich massiv, tartib yo'q    | Alohida jadval + bog'lanish
+  Ma'lumot to'g'riligi           | Istalgan narsani yozish mumkin   | Ustun turi tekshiriladi
+                                 |                                  | (raqam o'rniga matn bo'lmaydi)
+  Fayl buzilsa                   | Hamma arizalar yo'qoladi         | Baza himoyalangan, zaxira
+                                 |                                  | nusxa olish oson
+
+Xulosa: haqiqiy loyihalarda ma'lumotlar MA'LUMOTLAR BAZASIDA saqlanadi.
+
+
+################################################################################
+  2-QISM. MA'LUMOTLAR BAZASI NIMA? (15 daqiqa)
+################################################################################
+
+Eng oson tushuntirish — EXCEL bilan solishtirish:
+
+  Excel                    | Ma'lumotlar bazasi        | Bizning loyihada misol
+  -------------------------+---------------------------+------------------------------------
+  Excel fayl (kitob)       | Baza (database)           | supportbot
+  Varaq (sheet)            | Jadval (table)            | divorce_applications
+  Ustun sarlavhasi         | Ustun (column)            | full_name, mfy
+  Qator                    | Qator / yozuv (row)       | Bitta ariza
+  Katakdagi qiymat         | Qiymat (value)            | "Aliyev Vali"
+
+Muhim tushunchalar (har birini doskaga yozing):
+
+  1) PRIMARY KEY (asosiy kalit) — har bir qatorning takrorlanmas raqami.
+     Bizda: `id` ustuni. 1, 2, 3... o'zi avtomatik o'sib boradi.
+     Bu "Ariza raqami" bo'lib foydalanuvchiga yuboriladi.
+
+  2) FOREIGN KEY (tashqi kalit) — bir jadvalni boshqasiga bog'lash.
+     Bizda: `children` jadvalidagi `application_id` ustuni
+     `child_benefit_applications` jadvalidagi `id` ga ishora qiladi.
+     Ya'ni "bu bola qaysi arizaga tegishli" degani.
+
+  3) INDEX — kitobning mundarijasi kabi. Qidirishni tezlashtiradi.
+     Bizda: `created_at` ustunida index bor, chunki admin panel
+     arizalarni sana bo'yicha saralaydi.
+
+  4) UNIQUE — ustundagi qiymat takrorlanmasligi kerak.
+     Bizda: bitta arizada ikkita "1-bola" bo'lishi mumkin emas
+     (application_id + position birga unique).
+
+  5) NULL — qiymat yo'q degani. Masalan, ba'zi foydalanuvchilarning
+     Telegram username'i yo'q, shuning uchun `username` ustuni NULL bo'lishi mumkin.
+
+  6) MA'LUMOT TURLARI — har bir ustun faqat bitta turdagi ma'lumot saqlaydi:
+       INTEGER / SERIAL  — butun son (id uchun)
+       BIGINT            — juda katta butun son (Telegram ID uchun)
+       TEXT              — matn
+       DECIMAL(12,4)     — aniq kasr son (gektar uchun: 2.5000)
+       TIMESTAMP         — sana va vaqt
+
+  7) SQL — bazaga "gapirish" tili. Misollar:
+       SELECT * FROM divorce_applications;           -- hammasini ko'rish
+       SELECT full_name FROM divorce_applications;    -- faqat ismlar
+       SELECT COUNT(*) FROM land_tax_applications;    -- nechta ariza bor
+
+
+################################################################################
+  3-QISM. POSTGRESQL: NIMA VA QANDAY O'RNATILADI (20 daqiqa)
+################################################################################
+
+3.1. PostgreSQL nima?
+---------------------
+  PostgreSQL (qisqacha "Postgres") — bepul, ochiq kodli, dunyodagi eng mashhur
+  ma'lumotlar bazasi tizimlaridan biri. U kompyuterda alohida DASTUR (server)
+  sifatida doim ishlab turadi va 5432-portda ulanishlarni kutadi.
+
+  Botimiz Postgres'ga xuddi brauzer saytga ulangani kabi ulanadi:
+
+      [ Bot (Node.js) ]  ---- ulanish (port 5432) ---->  [ PostgreSQL server ]
+                                                                  |
+                                                         [ supportbot bazasi ]
+                                                           ├─ divorce_applications
+                                                           ├─ child_benefit_applications
+                                                           ├─ children
+                                                           └─ land_tax_applications
+
+  Bitta Postgres serverda ko'plab bazalar bo'lishi mumkin. Bizning loyiha
+  uchun alohida `supportbot` nomli baza yaratilgan.
+
+3.2. O'rnatish
+--------------
+  >>> macOS (Homebrew orqali) — loyiha shu usulda o'rnatilgan:
+
+      brew install postgresql@16
+          Vazifasi: PostgreSQL 16 versiyasini kompyuterga o'rnatadi.
+
+      brew services start postgresql@16
+          Vazifasi: Postgres serverni ishga tushiradi va kompyuter har
+          yoqilganda avtomatik ishga tushadigan qiladi.
+
+      brew services list
+          Vazifasi: qaysi xizmatlar ishlab turganini ko'rsatadi
+          (postgresql@16 yonida "started" yozuvi bo'lishi kerak).
+
+      brew services stop postgresql@16
+          Vazifasi: Postgres serverni to'xtatadi.
+
+  >>> Windows:
+      1. https://www.postgresql.org/download/windows/ saytidan installer'ni yuklab oling.
+      2. O'rnatish vaqtida "postgres" foydalanuvchisi uchun PAROL so'raladi —
+         uni albatta eslab qoling, DATABASE_URL'da kerak bo'ladi.
+      3. Port: 5432 (o'zgartirmang).
+      4. Installer bilan birga pgAdmin (grafik dastur) ham o'rnatiladi.
+      5. Postgres Windows xizmati (service) sifatida avtomatik ishlaydi.
+
+  >>> Linux (Ubuntu):
+      sudo apt install postgresql
+          Vazifasi: Postgres'ni o'rnatadi va avtomatik ishga tushiradi.
+
+  >>> Docker (har qanday tizimda):
+      docker run --name pg -e POSTGRES_PASSWORD=parol -p 5432:5432 -d postgres:16
+          Vazifasi: Postgres'ni konteynerda ishga tushiradi.
+
+3.3. Postgres bilan ishlash buyruqlari (terminalda)
+---------------------------------------------------
+      pg_isready
+          Vazifasi: server ishlayaptimi yoki yo'qligini tekshiradi.
+          Javob: "/tmp:5432 - accepting connections" — hammasi joyida.
+
+      createdb supportbot
+          Vazifasi: "supportbot" nomli yangi bo'sh baza yaratadi.
+
+      dropdb supportbot
+          Vazifasi: bazani BUTUNLAY O'CHIRADI (ehtiyot bo'ling, qaytarib bo'lmaydi!).
+
+      psql -d supportbot
+          Vazifasi: "supportbot" bazasiga ulanib, SQL yozish oynasini ochadi.
+
+3.4. psql ichidagi buyruqlar
+----------------------------
+  psql ochilgandan keyin quyidagilarni yozish mumkin:
+
+      \l                 — serverdagi barcha bazalar ro'yxati
+      \c supportbot      — boshqa bazaga o'tish
+      \dt                — joriy bazadagi jadvallar ro'yxati
+      \d children        — "children" jadvalining tuzilishi (ustunlar, turlar)
+      \x                 — natijani vertikal ko'rinishda chiqarish (uzun qatorlar uchun qulay)
+      \q                 — psql'dan chiqish
+
+  SQL misollar (oxirida ; belgisi shart):
+
+      SELECT * FROM divorce_applications;
+      SELECT id, full_name, mfy FROM divorce_applications ORDER BY id DESC;
+      SELECT COUNT(*) FROM child_benefit_applications;
+      SELECT a.parent_full_name, c.position, c.full_name
+        FROM child_benefit_applications a
+        JOIN children c ON c.application_id = a.id;       -- arizani bolalari bilan birga ko'rish
+      SELECT full_name, hectares FROM land_tax_applications WHERE hectares > 5;
+
+  JONLI NAMOYISH: psql'ni oching, \dt ni yozing va 4 ta jadvalni ko'rsating.
+  Keyin _prisma_migrations jadvali nima ekanini so'rang (javob 7-qismda).
+
+
+################################################################################
+  4-QISM. PRISMA NIMA? (15 daqiqa)
+################################################################################
+
+4.1. Muammo
+-----------
+  Node.js'dan Postgres'ga to'g'ridan-to'g'ri SQL yozish mumkin, lekin:
+    - SQL'ni matn ko'rinishida yozish xatoga moyil;
+    - jadval tuzilishini o'zgartirish qiyin (har safar qo'lda ALTER TABLE);
+    - JS obyekt ↔ jadval qatori o'rtasida doim qo'lda aylantirish kerak.
+
+4.2. Yechim — Prisma (ORM)
+--------------------------
+  ORM (Object-Relational Mapping) — bazadagi jadvallar bilan oddiy
+  JavaScript obyektlari orqali ishlash imkonini beradigan vosita.
+
+  SQL bilan:     INSERT INTO divorce_applications (full_name, mfy, ...) VALUES (...);
+  Prisma bilan:  prisma.divorceApplication.create({ data: { fullName, mfy, ... } })
+
+  Prisma 3 ta asosiy qismdan iborat:
+
+  1) PRISMA SCHEMA  (prisma/schema.prisma)
+     Jadvallarimizning "chizmasi". Qaysi jadval, qaysi ustun, qanday tur —
+     hammasi shu faylda yoziladi. Bu loyihaning eng muhim fayli.
+
+  2) PRISMA MIGRATE (npx prisma migrate ...)
+     schema.prisma'ga qarab bazada jadvallarni yaratadi yoki o'zgartiradi.
+     Har bir o'zgarish "migration" sifatida SQL faylga yozib qo'yiladi.
+
+  3) PRISMA CLIENT (@prisma/client)
+     Kod ichida bazaga murojaat qilish uchun avtomatik yaratilgan kutubxona.
+     schema.prisma'dagi modellar asosida `prisma.divorceApplication`,
+     `prisma.landTaxApplication` kabi obyektlar paydo bo'ladi.
+
+  Ish tartibi (doskaga chizing):
+
+    schema.prisma  ──(migrate)──►  Postgres'da jadvallar
+         │
+         └──(generate)──►  Prisma Client  ──►  bizning kod (src/storage/applications.js)
+
+4.3. Prisma 7 ning o'ziga xos jihatlari (muhim!)
+------------------------------------------------
+  Loyihada Prisma 7.10.1 ishlatilgan. Eski darsliklarda (Prisma 5/6) boshqacha
+  yozilgan bo'lishi mumkin, shuning uchun farqlarni tushuntiring:
+
+  a) Baza manzili schema.prisma'da EMAS, prisma.config.ts faylida yoziladi.
+  b) Ulanish uchun "driver adapter" kerak: @prisma/adapter-pg va pg paketlari.
+     Bu Prisma'ga Postgres bilan qanday gaplashishni o'rgatadi.
+  c) `npx prisma migrate dev` endi Prisma Client'ni avtomatik yaratmaydi —
+     undan keyin `npx prisma generate` ni alohida ishga tushirish kerak.
+     (Loyihada bu `postinstall` skripti orqali avtomatlashtirilgan.)
+
+  OGOHLANTIRISH (versiyalar haqida):
+     Dars tayyorlanayotgan paytda npm'dagi `prisma` paketining "latest" belgisi
+     8.0 ning sinov (RC) versiyasini ko'rsatayotgan edi. `npm install prisma`
+     deb yozilsa, sinov versiyasi o'rnatilib, @prisma/client bilan mos kelmay
+     qolishi mumkin. Shuning uchun package.json'da versiya qat'iy belgilangan:
+         "prisma": "7.10.1", "@prisma/client": "7.10.1", "@prisma/adapter-pg": "7.10.1"
+     Qoida: prisma, @prisma/client va @prisma/adapter-pg DOIM bir xil versiyada bo'lsin.
+
+4.4. Kerakli paketlar va ularning vazifasi
+------------------------------------------
+  Paket               | Turi  | Vazifasi
+  --------------------+-------+------------------------------------------------------
+  prisma              | dev   | Buyruqlar qatori vositasi (migrate, generate, studio)
+  @prisma/client      | asosiy| Kod ichida bazaga murojaat qilish
+  @prisma/adapter-pg  | asosiy| Prisma'ni Postgres drayveriga ulaydi
+  pg                  | asosiy| Node.js uchun Postgres drayveri (haqiqiy ulanish)
+  dotenv              | asosiy| .env faylidagi DATABASE_URL va BOT_TOKEN'ni o'qiydi
+
+
+################################################################################
+  5-QISM. LOYIHADA NIMA QO'SHILDI? FAYLLAR XARITASI (15 daqiqa)
+################################################################################
+
+  VS Code'da loyihani oching va har bir faylni ko'rsatib chiqing.
+
+  SupportBot/
+  │
+  ├── .env                          [O'ZGARDI]  DATABASE_URL qo'shildi
+  ├── .env.example                  [O'ZGARDI]  .env uchun namuna (DATABASE_URL bilan)
+  ├── package.json                  [O'ZGARDI]  yangi paketlar va db:* buyruqlari
+  ├── prisma.config.ts              [YANGI]     Prisma sozlamalari: schema qayerda,
+  │                                             migration'lar qayerda, baza manzili
+  │
+  ├── prisma/
+  │   ├── schema.prisma             [YANGI]     4 ta jadval tavsifi (6-qismga qarang)
+  │   └── migrations/
+  │       ├── 2026..._init/
+  │       │   └── migration.sql     [YANGI]     jadvallarni yaratgan haqiqiy SQL
+  │       └── migration_lock.toml   [YANGI]     qaysi baza turi ishlatilganini saqlaydi
+  │
+  ├── scripts/
+  │   ├── import-json.js            [YANGI]     eski JSON arizalarni bazaga ko'chiradi
+  │   └── json.js                   [YANGI]     JSON fayl o'qish uchun yordamchi
+  │
+  ├── src/
+  │   ├── db/
+  │   │   └── prisma.js             [YANGI]     bazaga ulanish (Prisma Client yaratiladi)
+  │   │
+  │   ├── storage/
+  │   │   └── applications.js       [O'ZGARDI]  JSON o'rniga Prisma bilan yozadi/o'qiydi
+  │   │
+  │   ├── scenes/
+  │   │   ├── common.js             [YANGI]     3 ta ariza uchun umumiy tugmalar
+  │   │   │                                     (Bekor qilish, /start, menyu)
+  │   │   ├── ids.js                [YANGI]     ariza turlarining ichki nomlari
+  │   │   ├── divorce.js            [O'ZGARDI]  common.js'dan foydalanadi
+  │   │   ├── childBenefit.js       [O'ZGARDI]  common.js'dan foydalanadi
+  │   │   └── landTax.js            [O'ZGARDI]  common.js'dan foydalanadi
+  │   │
+  │   ├── admin/
+  │   │   ├── server.js             [O'ZGARDI]  bitta arizani bazadan id bo'yicha oladi
+  │   │   └── index.js              [O'ZGARDI]  to'xtaganda baza ulanishini yopadi
+  │   │
+  │   ├── handlers/applications.js  [O'ZGARDI]  menyu tugmalari yangi usulda ulanadi
+  │   └── index.js                  [O'ZGARDI]  bot to'xtaganda baza ulanishini yopadi
+  │
+  └── data/
+      ├── uploads/                  [QOLDI]     rasm, PDF, audio fayllar (avvalgidek)
+      └── *.json                    [ESKIRDI]   endi ishlatilmaydi, faqat zaxira nusxa
+
+  Muhim fikr — "nega bot kodi deyarli o'zgarmadi?"
+     Barcha baza bilan ishlash bitta faylga — src/storage/applications.js ga
+     yig'ilgan. Bot (scenes) va admin panel faqat shu fayldagi
+     saveApplication / readApplications / getApplication funksiyalarini chaqiradi.
+     Biz faqat shu faylning ICHINI JSON'dan Prisma'ga almashtirdik,
+     funksiyalar nomi va qaytaradigan ma'lumot shakli o'zgarmadi.
+     Bu dasturlashdagi muhim tamoyil: "saqlash qatlamini alohida ajratish".
+
+
+################################################################################
+  6-QISM. SCHEMA.PRISMA — JADVALLAR TUZILISHI
+################################################################################
+
+  prisma/schema.prisma faylini ochib, quyidagilarni tushuntiring.
+
+6.1. Fayl boshidagi ikki blok
+-----------------------------
+    generator client { provider = "prisma-client-js" }
+        → "Prisma Client'ni JavaScript uchun yarat" degani.
+
+    datasource db { provider = "postgresql" }
+        → "Biz PostgreSQL bazasidan foydalanamiz" degani.
+          (Manzil esa prisma.config.ts ichida, .env'dagi DATABASE_URL'dan olinadi.)
+
+6.2. To'rtta model (= to'rtta jadval)
+-------------------------------------
+  Prisma'dagi model nomi       | Bazadagi jadval nomi          | Nima saqlaydi
+  -----------------------------+-------------------------------+--------------------------
+  DivorceApplication           | divorce_applications          | Ajrim arizalari
+  ChildBenefitApplication      | child_benefit_applications    | Bolalar puli arizalari
+  Child                        | children                      | Har bir bola (alohida qator)
+  LandTaxApplication           | land_tax_applications         | Yer solig'i arizalari
+
+  >>> divorce_applications (Ajrim arizasi)
+      id                 — ariza raqami (avtomatik: 1, 2, 3...)
+      user_id            — Telegram foydalanuvchi ID'si
+      username           — Telegram username (bo'lmasligi mumkin → NULL)
+      full_name          — ism familiya
+      mfy                — mahalla nomi
+      consent_file_id    — rozilik hujjatining Telegram'dagi file_id'si
+      consent_file_path  — hujjat diskdagi manzili (data/uploads/...)
+      created_at         — ariza yuborilgan vaqt (avtomatik)
+
+  >>> child_benefit_applications (Bolalar puli arizasi)
+      id, user_id, username, created_at — yuqoridagi kabi
+      parent_full_name   — ota-onaning ism familiyasi
+
+  >>> children (Bolalar)
+      id                        — bolaning ichki raqami
+      application_id            — qaysi arizaga tegishli (FOREIGN KEY)
+      position                  — arizadagi tartib raqami (1-bola, 2-bola...)
+      full_name                 — bolaning ism familiyasi
+      birth_certificate_file_id — metrikaning Telegram file_id'si
+      birth_certificate_path    — metrika PDF'ining diskdagi manzili
+
+  >>> land_tax_applications (Yer solig'i arizasi)
+      id, user_id, username, created_at — yuqoridagi kabi
+      full_name          — ism familiya
+      hectares           — necha gektar (DECIMAL, masalan 2.5000)
+      voice_file_id      — ovozli xabarning Telegram file_id'si
+      voice_file_path    — audio fayl diskdagi manzili (.ogg yoki .mp3)
+      voice_duration     — ovozli xabar davomiyligi, soniyada (bo'lmasligi mumkin)
+
+6.3. Nega bolalar alohida jadvalda?
+-----------------------------------
+  Bitta arizada nechta bola bo'lishini oldindan bilmaymiz (1 ta ham, 10 ta ham
+  bo'lishi mumkin). Shuning uchun "bir arizaga — ko'p bola" (one-to-many)
+  bog'lanishi ishlatiladi:
+
+      child_benefit_applications            children
+      ┌────┬──────────────────┐             ┌────┬────────────────┬──────────┬──────────────┐
+      │ id │ parent_full_name │             │ id │ application_id │ position │ full_name    │
+      ├────┼──────────────────┤             ├────┼────────────────┼──────────┼──────────────┤
+      │ 1  │ Aliyev Vali      │◄────────────│ 1  │ 1              │ 1        │ Aliyev Ali   │
+      │    │                  │◄────────────│ 2  │ 1              │ 2        │ Aliyeva Zarina│
+      │    │                  │◄────────────│ 3  │ 1              │ 3        │ Aliyev Bobur │
+      └────┴──────────────────┘             └────┴────────────────┴──────────┴──────────────┘
+
+  onDelete: Cascade — ariza o'chirilsa, uning bolalari ham avtomatik o'chadi.
+
+6.4. Schema'dagi belgilar lug'ati
+---------------------------------
+  @id                       — bu ustun PRIMARY KEY
+  @default(autoincrement()) — qiymat avtomatik 1, 2, 3... bo'lib o'sadi
+  @default(now())           — qiymat avtomatik hozirgi vaqt bo'ladi
+  String?                   — "?" belgisi: bu maydon bo'sh (NULL) bo'lishi mumkin
+  @map("full_name")         — JS'da fullName, bazada full_name deb nomlanadi
+  @@map("children")         — model nomi Child, bazadagi jadval nomi children
+  @relation(...)            — ikki jadval orasidagi bog'lanish
+  @@unique([...])           — bu ustunlar birgalikda takrorlanmasligi kerak
+  @@index([createdAt])      — tez saralash/qidirish uchun index
+  @db.Decimal(12, 4)        — jami 12 xona, shundan 4 tasi verguldan keyin
+
+6.5. Turlarni tanlash sabablari (o'quvchilar ko'p so'raydi)
+-----------------------------------------------------------
+  - Telegram ID uchun BigInt: Telegram ID'lari 2 147 483 647 dan (oddiy
+    Int chegarasi) katta bo'lishi mumkin. Haqiqiy misol: 6276000412.
+  - Gektar uchun Decimal: oddiy kasr sonlar (Float) ba'zan 0.1 + 0.2 =
+    0.30000000000000004 kabi noaniqlik beradi. Yer o'lchami uchun aniqlik muhim.
+  - Fayllar bazada emas, diskda: rasm/PDF/audio katta hajmli. Bazada faqat
+    ularning MANZILI (path) va Telegram file_id saqlanadi. Bu odatiy yondashuv.
+
+
+################################################################################
+  7-QISM. MIGRATION NIMA?
+################################################################################
+
+  Migration — bazaning tuzilishidagi o'zgarishlar tarixi. Git kod uchun qanday
+  bo'lsa, migration baza tuzilishi uchun xuddi shunday.
+
+  Jarayon:
+    1. Dasturchi schema.prisma'ni o'zgartiradi (masalan, yangi ustun qo'shadi).
+    2. `npx prisma migrate dev --name telefon_qoshildi` ni ishga tushiradi.
+    3. Prisma eski va yangi schema'ni solishtiradi va SQL yozadi:
+           prisma/migrations/20261125..._telefon_qoshildi/migration.sql
+    4. Bu SQL bazaga qo'llaniladi.
+    5. Bazadagi `_prisma_migrations` jadvaliga "bu migration bajarildi" deb yoziladi.
+
+  _prisma_migrations jadvali — Prisma'ning "daftari". Unda qaysi migration'lar
+  qachon bajarilgani yoziladi. Uni qo'lda o'zgartirmang!
+
+  Loyihamizdagi birinchi migration — 20261125141541_init. Unda 4 ta CREATE TABLE,
+  4 ta index va 1 ta FOREIGN KEY bor. Faylni ochib, o'quvchilarga ko'rsating:
+  "Mana, Prisma biz uchun shu SQL'ni yozib berdi."
+
+  migrate dev  va  migrate deploy  farqi:
+    migrate dev    — DASTURCHI kompyuterida: yangi migration YARATADI va qo'llaydi.
+    migrate deploy — SERVERDA: faqat mavjud migration'larni qo'llaydi, yangisini
+                     yaratmaydi. (Loyihada: npm run db:migrate)
+
+
+################################################################################
+  8-QISM. ARIZA BAZAGA QANDAY BORADI? (JONLI NAMOYISH, 15 daqiqa)
+################################################################################
+
+8.1. Yozish yo'li (bot → baza)
+------------------------------
+
+  [1] Foydalanuvchi Telegram'da "📝 Ajrim arizasi" tugmasini bosadi
+        │
+  [2] Bot savollarni beradi: ism familiya → MFY → rozilik hujjati
+        │      (src/scenes/divorce.js)
+        │
+  [3] Hujjat rasmi Telegram'dan yuklab olinib, diskka saqlanadi:
+        │      data/uploads/divorce_6276000412_1795....jpg
+        │      (downloadTelegramFile funksiyasi)
+        │
+  [4] Barcha javoblar saveApplication('divorce', {...}) ga beriladi
+        │      (src/storage/applications.js)
+        │
+  [5] Prisma Client buni SQL'ga aylantiradi:
+        │      INSERT INTO divorce_applications (user_id, full_name, mfy, ...) VALUES (...)
+        │
+  [6] PostgreSQL yangi qator qo'shadi va unga id beradi (masalan, 3)
+        │
+  [7] Bot foydalanuvchiga javob beradi: "✅ Ajrim arizangiz qabul qilindi! Ariza raqami: 3"
+
+  Bolalar puli arizasida [5]-qadamda Prisma BITTA buyruq bilan ham arizani,
+  ham uning barcha bolalarini yozadi ("nested create"). Agar biror bolani
+  yozishda xato chiqsa, ariza ham yozilmaydi — yarim-chala ariza qolmaydi.
+
+8.2. O'qish yo'li (baza → admin panel)
+--------------------------------------
+
+  Brauzer: http://localhost:3000
+     │
+     ├── /api/applications                → readApplications() uchala jadvalni o'qiydi
+     │                                       → hisoblagichlar + jadval uchun ro'yxat
+     │
+     └── /api/applications/divorce/3      → getApplication() faqat id=3 qatorni o'qiydi
+                                             → batafsil sahifa
+
+  Prisma bazadan kelgan qatorni panel tushunadigan ko'rinishga aylantiradi
+  (masalan, BigInt → matn, Decimal → oddiy son, sana → ISO matn).
+
+8.3. Jonli namoyish ssenariysi
+------------------------------
+  1-terminal:  npm run dev
+  2-terminal:  psql -d supportbot
+               SELECT COUNT(*) FROM divorce_applications;      -- masalan, 2
+  Telefonda:   botga ajrim arizasini to'liq yuboring.
+  2-terminal:  SELECT COUNT(*) FROM divorce_applications;      -- endi 3
+               SELECT * FROM divorce_applications ORDER BY id DESC LIMIT 1;
+  Brauzerda:   http://localhost:3000 — yangi ariza jadvalda paydo bo'ladi.
+  Qo'shimcha:  npm run db:studio — bazani grafik ko'rinishda ko'rsating.
+
+  O'quvchilarga savol: "Bot qayta ishga tushsa, arizalar yo'qoladimi?"
+  Javob: Yo'q. Tayyor arizalar bazada saqlanadi. Faqat chala to'ldirilgan
+  (hali yuborilmagan) arizalar yo'qoladi, chunki ular xotirada (session) turadi.
+
+
+################################################################################
+  9-QISM. AI (SUN'IY INTELLEKT) LOYIHAGA QO'SHGAN BARCHA IMKONIYATLAR
+################################################################################
+
+  Loyiha bosqichma-bosqich AI yordamida qurilgan. Quyida har bir bosqichda nima
+  qo'shilgani. Funksiyalar kodini tushuntirish shart emas — vazifasini bilish kifoya.
+
+  1-BOSQICH. Loyiha asosi
+    - Node.js loyihasi yaratildi, telegraf, dotenv, nodemon o'rnatildi.
+    - Papkalar tuzilishi: config, commands, handlers.
+    - /start va /help buyruqlari.
+    - BOT_TOKEN .env faylidan o'qiladi; yo'q bo'lsa, aniq xato chiqadi.
+
+  2-BOSQICH. Asosiy menyu
+    - /start bosilganda bot o'zi haqida ma'lumot beradi.
+    - 3 ta reply tugma: Ajrim arizasi, Bolalar puli, Yer solig'i.
+    - Tugmalar bitta faylda (src/keyboards/main.js) — matnni bir joyda o'zgartirish kifoya.
+
+  3-BOSQICH. Ulanish xatosiga chidamlilik
+    - Telegram serveriga ulanib bo'lmasa (ECONNRESET), bot yiqilmaydi,
+      har 5 soniyada qayta urinadi.
+    - Ctrl+C bilan to'g'ri to'xtaydi.
+
+  4-BOSQICH. Ajrim arizasi (3 savol)
+    - Ism familiya (kamida 2 so'z), MFY, rozilik hujjati (JPEG/JPG/PNG).
+    - Rasm ham, fayl ham qabul qilinadi; boshqa format rad etiladi.
+    - "❌ Bekor qilish" tugmasi va /cancel buyrug'i.
+
+  5-BOSQICH. Bolalar puli arizasi
+    - Ota-ona ism familiyasi → bola ism familiyasi.
+    - "➕ Bola qo'shish" / "➡️ Davom etish" tugmalari — cheksiz bola qo'shish.
+    - Har bir bola uchun alohida metrika (faqat PDF).
+
+  6-BOSQICH. Yer solig'i arizasi
+    - Ism familiya, gektar (faqat 0 dan katta son, 2,5 ham qabul qilinadi),
+      yer ta'rifi haqida ovozli xabar.
+    - Avval MP4, keyin talab bo'yicha MP3 formatiga o'tkazildi.
+    - Telegram'ning oddiy ovozli xabari (OGG) ham qabul qilinadi.
+    - 20 MB dan katta fayl rad etiladi (Telegram cheklovi).
+
+  7-BOSQICH. Admin panel
+    - Express serveri, http://localhost:3000.
+    - 4 ta hisoblagich, barcha arizalar jadvali, kategoriya bo'yicha filtr.
+    - Har bir ariza uchun batafsil sahifa: rasm, PDF ko'rish, audio pleer.
+    - Har 30 soniyada avtomatik yangilanish.
+    - Xavfsizlik: login yo'qligi sababli faqat shu kompyuterdan ochiladi (127.0.0.1).
+    - API: /api/applications va /api/applications/:type/:id.
+
+  8-BOSQICH. PostgreSQL + Prisma (ushbu darsning asosiy mavzusi)
+    - supportbot bazasi va 4 ta jadval.
+    - JSON o'rniga Prisma orqali saqlash.
+    - Eski JSON arizalarni bazaga ko'chirish skripti (takroran ishlatsa ham xavfsiz).
+    - Yangi buyruqlar: db:migrate, db:import, db:studio, postinstall.
+
+  9-BOSQICH. Yo'l-yo'lakay topilgan va tuzatilgan xatolar
+    - Ariza to'ldirilayotganda menyu tugmasi bosilsa, tugma matni ism sifatida
+      saqlanib qolardi. Endi tanlangan ariza boshidan boshlanadi.
+    - Ariza to'ldirilayotganda /start yozilsa, bot javob bermasdi. Endi ariza
+      bekor qilinib, boshlang'ich xabar chiqadi.
+    - Bu tuzatish vaqtida cheksiz sikl xatosi ham topilib, tuzatildi.
+
+  O'quvchilarga dars: AI yaxshi yordamchi, lekin uning ishini TEKSHIRISH kerak.
+  Yuqoridagi xatolar ham sinov (test) vaqtida topilgan.
+
+
+################################################################################
+  10-QISM. BUYRUQLAR MA'LUMOTNOMASI (ENG MUHIM QISM)
+################################################################################
+
+  Har bir buyruqni doskaga yoki slaydga yozing. O'quvchi ularni yod bilishi kerak.
+
+10.1. Loyiha buyruqlari (package.json → "scripts")
+--------------------------------------------------
+  npm install
+      Barcha paketlarni node_modules papkasiga o'rnatadi. Tugagach, avtomatik
+      `postinstall` ishga tushib, Prisma Client'ni yaratadi.
+
+  npm start
+      Botni va admin panelni oddiy rejimda ishga tushiradi (node src/index.js).
+
+  npm run dev
+      Botni va admin panelni dasturlash rejimida ishga tushiradi. Kod o'zgarsa,
+      nodemon avtomatik qayta ishga tushiradi.
+
+  npm run admin
+      Faqat admin panelni ishga tushiradi (botsiz).
+
+  npm run db:migrate
+      (= npx prisma migrate deploy) Mavjud migration'larni bazaga qo'llaydi.
+      Yangi kompyuter yoki serverda jadvallarni yaratish uchun ishlatiladi.
+
+  npm run db:import
+      data/*.json fayllardagi eski arizalarni bazaga ko'chiradi. Qayta ishlatilsa,
+      allaqachon ko'chirilgan arizalarni takror yozmaydi.
+
+  npm run db:studio
+      (= npx prisma studio) Bazani brauzerda grafik ko'rinishda ochadi.
+      Arizalarni ko'rish, tahrirlash, o'chirish mumkin.
+
+  (postinstall)
+      (= prisma generate) Qo'lda chaqirilmaydi — npm install'dan keyin o'zi ishlaydi.
+
+10.2. Prisma buyruqlari (npx prisma ...)
+----------------------------------------
+  npx prisma --version
+      Prisma CLI va Client versiyalarini ko'rsatadi (ular bir xil bo'lishi kerak).
+
+  npx prisma migrate dev --name <nom>
+      schema.prisma o'zgargandan keyin YANGI migration yaratadi va bazaga qo'llaydi.
+      Faqat dasturchi kompyuterida ishlatiladi. <nom> — o'zgarish nomi,
+      masalan: --name telefon_qoshildi
+
+  npx prisma generate
+      schema.prisma asosida Prisma Client'ni qayta yaratadi. Har safar schema
+      o'zgargandan keyin ishga tushirish kerak (Prisma 7'da migrate dev buni
+      avtomatik qilmaydi).
+
+  npx prisma migrate deploy
+      Serverda mavjud migration'larni qo'llaydi (yangisini yaratmaydi).
+
+  npx prisma migrate status
+      Qaysi migration'lar bajarilgan, qaysilari kutayotganini ko'rsatadi.
+
+  npx prisma migrate reset
+      DIQQAT: bazani butunlay tozalab, barcha migration'larni boshidan qo'llaydi.
+      Barcha arizalar O'CHADI! Faqat sinov bazasida ishlating.
+
+  npx prisma format
+      schema.prisma faylini chiroyli formatlaydi (bo'sh joylarni tekislaydi).
+
+  npx prisma validate
+      schema.prisma'da xato bor-yo'qligini tekshiradi.
+
+  npx prisma studio
+      Bazani brauzerda ochadi (npm run db:studio bilan bir xil).
+
+10.3. PostgreSQL buyruqlari
+---------------------------
+  brew install postgresql@16       — Postgres'ni o'rnatish (macOS)
+  brew services start postgresql@16 — serverni ishga tushirish
+  brew services stop postgresql@16  — serverni to'xtatish
+  brew services list               — xizmatlar holati
+  pg_isready                       — server ishlayaptimi tekshirish
+  createdb supportbot              — yangi baza yaratish
+  dropdb supportbot                — bazani o'chirish (EHTIYOT BO'LING!)
+  psql -d supportbot               — bazaga ulanib SQL yozish
+  pg_dump supportbot > zaxira.sql  — bazaning zaxira nusxasini faylga olish
+  psql -d supportbot < zaxira.sql  — zaxira nusxadan tiklash
+
+10.4. .env fayli
+----------------
+  BOT_TOKEN=...                     — @BotFather bergan bot tokeni
+  DATABASE_URL="postgresql://FOYDALANUVCHI:PAROL@localhost:5432/supportbot?schema=public"
+  ADMIN_PORT=3000                   — admin panel porti (ixtiyoriy)
+
+  DATABASE_URL qismlari:
+      postgresql://      — protokol (Postgres)
+      FOYDALANUVCHI      — Postgres foydalanuvchisi (macOS'da odatda kompyuter
+                           foydalanuvchi nomi, Windows'da "postgres")
+      :PAROL             — parol (macOS Homebrew'da odatda parolsiz, shuning uchun yozilmaydi)
+      @localhost:5432    — server manzili va porti
+      /supportbot        — baza nomi
+      ?schema=public     — baza ichidagi schema (odatda public)
+
+  .env fayli HECH QACHON GitHub'ga yuklanmaydi (.gitignore'da yozilgan),
+  chunki unda maxfiy token va parollar bor.
+
+
+################################################################################
+  11-QISM. YANGI KOMPYUTERDA LOYIHANI NOLDAN ISHGA TUSHIRISH (QADAMLAR)
+################################################################################
+
+  O'quvchi uyida takrorlashi uchun:
+
+  1. Node.js'ni o'rnating (nodejs.org).
+  2. PostgreSQL'ni o'rnating va ishga tushiring (3.2-bo'limga qarang).
+  3. Loyiha papkasiga o'ting va paketlarni o'rnating:
+         npm install
+  4. Baza yarating:
+         createdb supportbot
+  5. .env.example faylidan nusxa olib, .env yarating va to'ldiring:
+         BOT_TOKEN, DATABASE_URL
+  6. Jadvallarni yarating:
+         npm run db:migrate
+  7. (Ixtiyoriy) eski JSON arizalar bo'lsa, ularni ko'chiring:
+         npm run db:import
+  8. Botni ishga tushiring:
+         npm run dev
+  9. Admin panelni oching: http://localhost:3000
+  10. Tekshirish: botga ariza yuboring va psql yoki db:studio'da ko'ring.
+
+
+################################################################################
+  12-QISM. AMALIY MASHQ (10 daqiqa)
+################################################################################
+
+  MASHQ 1 (oson): psql orqali savollarga javob toping.
+     a) Jami nechta ajrim arizasi bor?
+     b) Eng ko'p gektar so'ralgan yer solig'i arizasi kimniki?
+     c) Har bir bolalar puli arizasida nechta bola bor?
+         Maslahat:
+           SELECT application_id, COUNT(*) FROM children GROUP BY application_id;
+
+  MASHQ 2 (o'rta): Prisma Studio'da (npm run db:studio) noto'g'ri yozilgan
+     arizani toping. Haqiqiy bazada 2-ajrim arizasining ism familiyasi
+     "📝 Ajrim arizasi" bo'lib qolgan (tuzatilgan xato tufayli). Uni o'chiring
+     yoki to'g'rilang.
+
+  MASHQ 3 (qiyin): Ajrim arizasiga "telefon raqami" maydonini qo'shing.
+     Qadamlar:
+       1. schema.prisma'da DivorceApplication modeliga qo'shing:
+              phone  String?
+          ("?" — eski arizalarda telefon yo'q, shuning uchun bo'sh bo'lishi mumkin)
+       2. npx prisma migrate dev --name telefon_qoshildi
+       3. npx prisma generate
+       4. prisma/migrations/ ichida yangi papka paydo bo'lganini ko'ring,
+          migration.sql'ni oching — "ALTER TABLE ... ADD COLUMN phone" yozilgan bo'ladi.
+       5. psql'da: \d divorce_applications — yangi ustun ko'rinadi.
+       6. (Qo'shimcha) Botga 4-savol qo'shish va storage'ni yangilash —
+          bu keyingi dars mavzusi.
+
+
+################################################################################
+  13-QISM. TEZ-TEZ UCHRAYDIGAN XATOLAR VA YECHIMLARI
+################################################################################
+
+  Xato matni                                   | Sabab                       | Yechim
+  ---------------------------------------------+-----------------------------+-------------------------------
+  connect ECONNREFUSED 127.0.0.1:5432          | Postgres ishlamayapti       | brew services start postgresql@16
+  P1001: Can't reach database server           | (xuddi shunday)             | pg_isready bilan tekshiring
+  database "supportbot" does not exist         | Baza yaratilmagan           | createdb supportbot
+  DATABASE_URL .env faylida topilmadi          | .env'da DATABASE_URL yo'q   | .env'ga qo'shing
+  password authentication failed               | Parol noto'g'ri             | DATABASE_URL'dagi parolni tekshiring
+  @prisma/client did not initialize yet        | Client yaratilmagan         | npx prisma generate
+  The table ... does not exist                 | Migration qo'llanmagan      | npm run db:migrate
+  Versiyalar mos emas haqida ogohlantirish     | prisma va @prisma/client    | Ikkalasini bir xil versiyaga
+                                               | versiyasi har xil           | o'rnating (7.10.1)
+  Drift detected (migrate dev paytida)         | Baza qo'lda o'zgartirilgan  | Sinov bazasida: migrate reset;
+                                               |                             | haqiqiy bazada — ehtiyotkorlik bilan
+  ECONNRESET (Telegram)                        | Internet / VPN muammosi     | Bot o'zi qayta urinadi; tarmoqni
+                                               | (bazaga aloqasi yo'q)       | tekshiring
+
+
+################################################################################
+  14-QISM. TAKRORLASH SAVOLLARI (JAVOBLARI BILAN)
+################################################################################
+
+  1. Nega JSON o'rniga ma'lumotlar bazasi ishlatamiz?
+     → Bir vaqtda yozish xavfsiz, tez qidirish, bog'lanishlar, ma'lumot turi tekshiruvi.
+
+  2. PostgreSQL nima va qaysi portda ishlaydi?
+     → Ochiq kodli ma'lumotlar bazasi serveri; standart port 5432.
+
+  3. Prisma'ning 3 ta asosiy qismi qaysilar?
+     → Schema (schema.prisma), Migrate (jadvallarni yaratish), Client (kodda ishlatish).
+
+  4. Baza manzili qayerda saqlanadi?
+     → .env faylidagi DATABASE_URL'da; prisma.config.ts uni o'qiydi.
+
+  5. Migration nima?
+     → Baza tuzilishidagi o'zgarishlar tarixi; har biri SQL fayl sifatida saqlanadi.
+
+  6. migrate dev va migrate deploy farqi?
+     → dev — yangi migration yaratadi (dasturchida); deploy — faqat qo'llaydi (serverda).
+
+  7. Nega bolalar alohida jadvalda?
+     → Bir arizada bolalar soni har xil bo'ladi; "bir-ko'p" bog'lanish.
+
+  8. Nega Telegram ID uchun BigInt?
+     → Telegram ID'lari oddiy Int chegarasidan (≈2.1 mlrd) katta bo'lishi mumkin.
+
+  9. Rasm va PDF'lar qayerda saqlanadi?
+     → Diskda (data/uploads/); bazada faqat ularning manzili va Telegram file_id'si.
+
+  10. schema.prisma o'zgartirilgandan keyin qaysi 2 ta buyruq bajariladi?
+     → npx prisma migrate dev --name <nom>  va  npx prisma generate
+
+  11. Bazani grafik ko'rinishda qanday ko'rish mumkin?
+     → npm run db:studio (Prisma Studio) yoki pgAdmin.
+
+  12. Bot kodi nega deyarli o'zgarmadi?
+     → Saqlash qatlami alohida faylga (src/storage/applications.js) ajratilgan;
+       faqat shu faylning ichi o'zgardi.
+
+  13. Qaysi buyruq bazadagi BARCHA ma'lumotni o'chiradi?
+     → npx prisma migrate reset va dropdb. Haqiqiy bazada ishlatmang!
+
+
+################################################################################
+  15-QISM. UYGA VAZIFA
+################################################################################
+
+  1. O'z kompyuteringizda loyihani 11-qismdagi qadamlar bo'yicha noldan ishga tushiring.
+  2. Botga har bir turdan bittadan ariza yuboring va ularni psql'da SELECT bilan ko'ring.
+  3. 12-qismdagi 3-mashqni bajaring (telefon maydonini qo'shish).
+  4. pg_dump bilan bazaning zaxira nusxasini oling.
+  5. Quyidagi savolga yozma javob bering: "Agar bot serverga ko'chirilsa,
+     qaysi buyruqlar ketma-ketligi bilan bazani tayyorlash kerak?"
+     (Javob: createdb → npm install → .env to'ldirish → npm run db:migrate → npm start)
+
+################################################################################
+  16-QISM. LOYIHA JSON'DAN BAZAGA QANDAY KO'CHIRILDI (QADAMLAR KETMA-KETLIGI)
+################################################################################
+
+  Bu bo'limda JSON versiyasidan PostgreSQL + Prisma versiyasiga o'tishda
+  bajarilgan qadamlar ketma-ket yozilgan. Darsda o'quvchilar bilan noldan
+  takrorlash uchun ham shu tartibdan foydalaning:
+
+  1. Paketlarni o'rnatish (versiyalar bir xil bo'lishi shart):
+         npm install @prisma/client@7.10.1 @prisma/adapter-pg@7.10.1 pg
+         npm install -D --save-exact prisma@7.10.1
+  2. Baza yaratish:
+         createdb supportbot
+  3. .env fayliga qo'shish:
+         DATABASE_URL="postgresql://FOYDALANUVCHI@localhost:5432/supportbot?schema=public"
+  4. prisma.config.ts va prisma/schema.prisma fayllarini yaratish
+     (tarkibi 4.3 va 6-qismlarda tushuntirilgan).
+  5. Jadvallarni yaratish va Client'ni hosil qilish:
+         npx prisma migrate dev --name init
+         npx prisma generate
+  6. src/db/prisma.js — ulanish fayli; src/storage/applications.js ichini
+     Prisma'ga almashtirish (5-qismdagi "Muhim fikr"ga qarang: faqat shu
+     faylning ichi o'zgaradi, bot va panel kodi deyarli o'zgarmaydi).
+  7. package.json'ga buyruqlar: postinstall, db:migrate, db:import, db:studio.
+  8. Eski JSON arizalarni bazaga ko'chirish:
+         npm run db:import
+  9. Tekshirish: npm run dev → botga ariza yuborish → psql yoki db:studio'da ko'rish.
+
+
+################################################################################
+  17-QISM. QO'SHIMCHA: ADMIN PANEL API'SI JSON VERSIYASIDA QANDAY ISHLAGAN
+################################################################################
+
+  Eslatma: bu bo'lim bazaga o'tishdan OLDINGI holatni tasvirlaydi. Hozir
+  endpointlar va javob shakli aynan shunday qolgan, faqat ma'lumot JSON
+  fayllardan emas, PostgreSQL'dan (readApplications / getApplication orqali)
+  olinadi. Taqqoslash uchun foydali.
+
+  API Express kutubxonasi yordamida yozilgan va to'liq src/admin/server.js
+  faylida joylashgan. JSON versiyasida alohida ma'lumotlar bazasi yo'q edi:
+  server bot saqlagan JSON fayllarni o'qib, natijani brauzerga qaytarardi.
+
+  Umumiy sxema:
+
+    Telegram bot  ──yozadi──▶  data/divorce.json
+                               data/child_benefit.json
+                               data/land_tax.json
+                               data/uploads/ (rasm, PDF, audio)
+                                     │
+                                     ▼ o'qiydi
+    Express server (server.js) ──▶ /api/...  ──JSON──▶  Brauzer (app.js, application.js)
+
+  1. Ma'lumotni o'qish — src/storage/applications.js
+       readApplications('divorce') → data/divorce.json faylini o'qib, massiv
+       qaytaradi. Fayl hali bo'lmasa, bo'sh massiv [] qaytadi. Bot arizani
+       saqlashda ham shu fayldagi saveApplication funksiyasidan foydalanadi.
+       Bir vaqtda kelgan arizalar bir-birini o'chirib yubormasligi uchun
+       yozishlar navbat (queue) orqali ketma-ket bajariladi.
+
+  2. Ariza turlari — server.js ichidagi APPLICATION_TYPES
+       divorce: 'Ajrim arizasi', child_benefit: 'Bolalar puli', land_tax: "Yer solig'i"
+       Kalit JSON fayl nomiga mos keladi (divorce → divorce.json),
+       qiymat esa panelda ko'rinadigan nom.
+
+  3. Hamma arizalarni yig'ish — loadAll()
+       Uchala faylni bir vaqtda (Promise.all) o'qiydi, har bir arizaga type va
+       typeLabel qo'shadi, hammasini bitta ro'yxatga birlashtirib, sana bo'yicha
+       saralaydi: eng yangisi birinchi turadi.
+
+  4. Endpointlar
+     GET /api/applications
+         Bosh sahifa uchun. Javob uch qismdan iborat:
+           types — ariza turlari va nomlari;
+           stats — hisoblagichlar uchun sonlar (total, divorce, child_benefit, land_tax);
+           items — jadval uchun qisqartirilgan ma'lumot (ariza beruvchi, qisqa
+                   ma'lumot: MFY / bolalar soni / gektar, username, sana).
+     GET /api/applications/:type/:id   (masalan: /api/applications/child_benefit/1)
+         Batafsil sahifa uchun. Avval tur tekshiriladi — APPLICATION_TYPES
+         ichida bo'lmasa, 404 qaytadi (shu sababli boshqa faylni o'qib bo'lmaydi).
+         So'ng tegishli JSON fayldan id bo'yicha ariza topilib, TO'LIQ
+         ma'lumoti qaytariladi.
+
+  5. Fayllar va sahifalar
+       /uploads/fayl.png — rasm, PDF va audio fayllarni data/uploads/ dan beradi.
+       express.static papkadan tashqariga chiqishni (../) o'zi bloklaydi.
+       Qolgan so'rovlar uchun src/admin/public/ dagi HTML, JS, CSS beriladi.
+
+  6. Xatoliklar
+       Endpointda xato bo'lsa (masalan, JSON fayl buzilgan), next(err) chaqiriladi.
+       Xato terminalga yoziladi, foydalanuvchiga 500 va "Serverda xatolik yuz berdi"
+       qaytadi.
+
+  7. Serverni ishga tushirish — startAdminServer()
+       Server 127.0.0.1:3000 manzilida ishlaydi, shuning uchun panelni faqat
+       shu kompyuterdan ochish mumkin. Bot ishga tushganda src/index.js'dan chaqiriladi.
+
+  Frontend API'dan qanday foydalanadi:
+       app.js         — fetch('/api/applications') bilan hisoblagichlar, filtr va
+                        jadvalni chizadi. Filtr serverga yangi so'rov yubormaydi,
+                        yuklangan ro'yxatni brauzerning o'zida saralaydi.
+       application.js — URL'dagi ?type=...&id=... ni olib,
+                        /api/applications/{type}/{id} ga so'rov yuboradi.
+
+  Sinab ko'rish: bot ishlab turganda brauzerda
+       http://localhost:3000/api/applications
+  manzilini oching — xom JSON javob ko'rinadi.
+
+================================================================================
+                                  DARS TUGADI
+================================================================================
